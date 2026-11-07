@@ -380,3 +380,179 @@ fn workspace_profiles_supply_defaults_and_quon_overrides_them() {
     assert!(!dev.debug_assertions);
     run(root.path(), &["build"]);
 }
+
+#[test]
+#[ignore]
+fn host_dependencies_build_from_source_pins_and_track_transitive_edits() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "quon.rs",
+        r#"
+use quon_config::prelude::*;
+pub fn config(q: &mut Quon) -> Result<()> {
+    q.project("host-deps", "0.1.0");
+    let dep = q.add(Dependency::path("wrapper", "wrapper"));
+    let middle = q.add(Crate::lib("middle", "middle").dep(&dep));
+    let app = q.add(Crate::bin("app", "app").dep(&middle));
+    q.run(&app);
+    Ok(())
+}
+"#,
+    );
+    write(
+        root.path(),
+        "wrapper/Cargo.toml",
+        "[package]\nname='wrapper'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nleaf={path='../leaf'}\n",
+    );
+    // Vendoring must not compile a dependency, even if its source is broken.
+    write(
+        root.path(),
+        "wrapper/src/lib.rs",
+        "compile_error!(\"not ready\");\n",
+    );
+    write(
+        root.path(),
+        "leaf/Cargo.toml",
+        "[package]\nname='leaf'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(
+        root.path(),
+        "leaf/src/lib.rs",
+        "pub fn value() -> u32 { 7 }\n",
+    );
+    write(
+        root.path(),
+        "middle/src/lib.rs",
+        "pub fn value() -> u32 { wrapper::value() }\n",
+    );
+    write(
+        root.path(),
+        "app/src/main.rs",
+        "fn main() { println!(\"{}\", middle::value()); }\n",
+    );
+    run(root.path(), &["vendor"]);
+    let lock = fs::read_to_string(root.path().join("quon.lock")).unwrap();
+    assert!(
+        !lock.contains("artifact_path") && !lock.contains("search_dirs"),
+        "{lock}"
+    );
+    assert!(
+        !lock.contains(root.path().to_str().unwrap()),
+        "source pins must be portable: {lock}"
+    );
+    let failed = support::quon(root.path()).arg("build").output().unwrap();
+    assert!(!failed.status.success(), "compilation belongs to build");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("not ready"));
+    write(
+        root.path(),
+        "wrapper/src/lib.rs",
+        "pub fn value() -> u32 { leaf::value() }\n",
+    );
+    // A cold build must recreate the generated workspace from source pins.
+    fs::remove_dir_all(root.path().join("build")).unwrap();
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "7", "{stderr}");
+    let (_, second) = run(root.path(), &["build"]);
+    assert_eq!(support::summary(&second).0, 0, "{second}");
+    write(
+        root.path(),
+        "leaf/src/lib.rs",
+        "pub fn value() -> u32 { 9 }\n",
+    );
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "9", "{stderr}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("quon.lock")).unwrap(),
+        lock
+    );
+    run(root.path(), &["check"]);
+    run(root.path(), &["clippy", "--", "-D", "warnings"]);
+}
+
+#[test]
+#[ignore]
+fn vendored_git_sources_build_without_the_repository_or_cargo_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("upstream");
+    write(
+        &repo,
+        "Cargo.toml",
+        "[package]\nname='git-helper'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(
+        &repo,
+        "src/lib.rs",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/value.rs\"));\n",
+    );
+    write(
+        &repo,
+        "build.rs",
+        r#"fn main() {
+        std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("value.rs"), "pub fn value() -> u32 { 23 }").unwrap();
+    }"#,
+    );
+    for args in [
+        vec!["init"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Quon test",
+            "-c",
+            "user.email=quon-test@example.invalid",
+            "commit",
+            "-m",
+            "source fixture",
+        ],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let project = root.path().join("project");
+    write(
+        &project,
+        "quon.rs",
+        &format!(
+            r#"
+use quon_config::prelude::*;
+pub fn config(q: &mut Quon) -> Result<()> {{
+    q.project("git-deps", "0.1.0");
+    let dep = q.add(Dependency::git("git-helper", "file://{}"));
+    let app = q.add(Crate::bin("app", "app").dep(&dep));
+    q.run(&app);
+    Ok(())
+}}
+"#,
+            repo.display()
+        ),
+    );
+    write(
+        &project,
+        "app/src/main.rs",
+        "fn main() { println!(\"{}\", git_helper::value()); }\n",
+    );
+    run(&project, &["vendor"]);
+    fs::remove_dir_all(project.join("build")).unwrap();
+    fs::rename(&repo, root.path().join("upstream-unavailable")).unwrap();
+    let empty_cargo_home = root.path().join("empty-cargo-home");
+    fs::create_dir(&empty_cargo_home).unwrap();
+    let output = support::quon(&project)
+        .arg("run")
+        .env("CARGO_HOME", &empty_cargo_home)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "23");
+}

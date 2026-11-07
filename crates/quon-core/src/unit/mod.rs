@@ -14,11 +14,12 @@
 //!   package, features and build-deps, such as a crate built for host
 //!   and target) share one script unit.
 //!
-//! The scheduler has one compile node per unit, and the command builder
+//! Direct units have one compile node each; Cargo outputs share their domain
+//! job. The command builder
 //! reads a unit instead of a `CrateDef` or a `VendorCrateBuild`, so both
 //! sources go through one dispatch and one command builder.
 //!
-//! Every unit gets a [`Metadata`] hash (see [`metadata`]) that rustc
+//! Every direct unit gets a [`Metadata`] hash (see [`metadata`]) that rustc
 //! receives as `-C metadata`, and that names its files through
 //! `-C extra-filename`.
 //!
@@ -77,7 +78,7 @@ use crate::vendor::cross::context::{VendorBuildContext, VendorBuildId};
 use crate::vendor::cross::graph::CrateKind;
 use quon_model::{
     BuildModel, CargoLint, CargoPackageSource, CargoUnitDef, CrateDef, CrateType, DepResolution,
-    ExternalArtifactKey, Handle, ResolvedConfig, TargetDef, TargetSpec,
+    Handle, ResolvedConfig, TargetDef, TargetSpec,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -179,16 +180,10 @@ pub struct UnitDep {
 pub enum DepTarget {
     /// Another unit in the table.
     Unit(UnitId),
-    /// A host artifact built by cargo in `quon vendor`
-    /// (`model.external_artifacts`). Not a node; it exists before the
-    /// build starts.
-    Prebuilt {
-        path: PathBuf,
-        /// `-L dependency=` directories for the artifact's own deps.
-        search_dirs: Vec<PathBuf>,
-    },
-    /// An external dep with neither a vendor unit nor a prebuilt
-    /// artifact. Lowering keeps going so `quon configure` still works;
+    /// A named library published by a Cargo dependency job.
+    Cargo { build: usize, name: String },
+    /// An external dep with neither a vendor unit nor a Cargo
+    /// build. Lowering keeps going so `quon configure` still works;
     /// compiling the consumer fails with a "run `quon vendor`" error.
     Missing { package: String },
 }
@@ -470,7 +465,7 @@ impl UnitGraph {
     /// may load one re-exported by a dep), and for driver-rooted cross
     /// units the shared cross `deps/` that holds vendored units. Cargo
     /// passes the host directory to every cross unit for the same
-    /// reason. Prebuilt artifacts' directories are added by the command
+    /// reason. Cargo dependencies' directories are added by the command
     /// builder.
     pub fn search_dirs(
         &self,
@@ -1385,28 +1380,16 @@ fn external_dep_target(
     {
         return DepTarget::Unit(*u);
     }
-    // Key shape matches `vendor::auto_register_vendored_deps`: the dep's
-    // own target and the underscored crate name.
-    let key = ExternalArtifactKey {
-        target: ext.target,
-        cargo_target_name: ext.name.replace('-', "_"),
-    };
-    let Some(path) = model.external_artifacts.get(&key) else {
-        return DepTarget::Missing {
-            package: ext.name.clone(),
+    if ext.target == TargetSpec::Host
+        && let Some(build) = model.cargo_builds.iter().position(|b| b.external)
+    {
+        return DepTarget::Cargo {
+            build,
+            name: ext.name.replace('-', "_"),
         };
-    };
-    // Stable cargo keeps every unit in one `deps/` directory, so the
-    // artifact's parent covers its own deps. Nightly cargo (1.101+)
-    // gives each unit its own directory; `quon vendor` records all of
-    // them in `quon.lock` (`external_search_dirs`).
-    let mut search_dirs: Vec<PathBuf> = path.parent().map(PathBuf::from).into_iter().collect();
-    if ext.target == TargetSpec::Host {
-        search_dirs.extend(model.external_search_dirs.iter().cloned());
     }
-    DepTarget::Prebuilt {
-        path: path.clone(),
-        search_dirs,
+    DepTarget::Missing {
+        package: ext.name.clone(),
     }
 }
 

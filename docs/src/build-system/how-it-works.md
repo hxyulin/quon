@@ -62,7 +62,9 @@ domains run in sequence; Cargo compiles within each domain in parallel.
 ## Compile and publish
 
 Cargo runs from the workspace root, preserving its configuration and
-source replacements. Quon translates the active profile and target flags.
+source replacements. Cargo profile settings supply the baseline; explicit
+Quon profile settings override its global settings. Cargo retains its package
+and build overrides. Quon translates target flags.
 Final-target flags use `cargo rustc`, which leaves dependency compiler
 invocations alone. For Clippy with final-target flags, Cargo invokes the
 Clippy compiler directly through its `RUSTC` setting, keeping those flags
@@ -72,7 +74,9 @@ Cargo uses `build/cargo/` for its internal outputs. Quon reads Cargo's
 artifact messages and copies successful declared outputs to its predictable
 artifact paths. `Project::artifact()`, build steps, images and runners use
 those paths. Missing or modified copies are restored even when Cargo
-reports the original artifact as fresh.
+reports the original artifact as fresh. Each consumer depends directly on
+the Cargo job and selects its named output; there is no forwarding compile
+job for a Cargo output.
 
 Cargo checks freshness on every invocation. Quon adds no source cache in
 front of it. The content of a declared linker script becomes part of the

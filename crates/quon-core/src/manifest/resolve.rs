@@ -1192,36 +1192,12 @@ fn compute_hashes(set: &PackageSet, units: &mut [Unit]) -> Result<()> {
 /// package, as Cargo sets them for compilation and build scripts. Cargo
 /// sets every variable, empty when the manifest has no value.
 pub fn package_env(pkg: &Package) -> BTreeMap<String, String> {
-    let v = &pkg.id.version;
-    let m = &pkg.metadata;
-    let opt = |o: &Option<String>| o.clone().unwrap_or_default();
-    let mut env = BTreeMap::new();
-    let mut set = |k: &str, val: String| {
-        env.insert(k.to_string(), val);
-    };
-    set("CARGO_PKG_NAME", pkg.id.name.clone());
-    set("CARGO_PKG_VERSION", v.to_string());
-    set("CARGO_PKG_VERSION_MAJOR", v.major.to_string());
-    set("CARGO_PKG_VERSION_MINOR", v.minor.to_string());
-    set("CARGO_PKG_VERSION_PATCH", v.patch.to_string());
-    set("CARGO_PKG_VERSION_PRE", v.pre.to_string());
-    set("CARGO_PKG_AUTHORS", m.authors.join(":"));
-    set("CARGO_PKG_DESCRIPTION", opt(&m.description));
-    set("CARGO_PKG_HOMEPAGE", opt(&m.homepage));
-    set("CARGO_PKG_REPOSITORY", opt(&m.repository));
-    set("CARGO_PKG_LICENSE", opt(&m.license));
-    set("CARGO_PKG_LICENSE_FILE", opt(&m.license_file));
-    set("CARGO_PKG_README", opt(&m.readme));
-    set("CARGO_PKG_RUST_VERSION", opt(&m.rust_version));
-    set(
-        "CARGO_MANIFEST_DIR",
-        pkg.manifest_dir().display().to_string(),
-    );
-    set(
-        "CARGO_MANIFEST_PATH",
-        pkg.manifest_path.display().to_string(),
-    );
-    env
+    crate::cargo::package_env(
+        &pkg.id.name,
+        &pkg.id.version,
+        &pkg.metadata,
+        &pkg.manifest_path,
+    )
 }
 
 /// The build-script env known at resolution time for `pkg` running for

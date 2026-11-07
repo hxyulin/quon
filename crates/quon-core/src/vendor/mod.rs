@@ -25,6 +25,7 @@ pub mod cargo_cmd;
 pub mod checksum;
 pub mod cross;
 pub mod fingerprint;
+pub(crate) mod host;
 pub mod lockfile;
 pub mod manifest_gen;
 
@@ -32,7 +33,7 @@ pub use lockfile::{VendorLock, VendorLockPackage, VendorPackageKind};
 
 use crate::compile::BuildLayout;
 use crate::error::{Diagnostic, Error, Result};
-use quon_model::{BuildModel, DepSource, ExternalArtifactKey, ExternalDepDef, GitRef};
+use quon_model::{BuildModel, DepSource, ExternalDepDef, GitRef};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -257,6 +258,11 @@ pub fn vendor_sync(
     if !opts.force
         && let Ok(Some(existing)) = VendorLock::load(&lock_path)
         && existing.fingerprint == fingerprint
+        && (existing.host_lock.is_some()
+            || !model
+                .external_deps
+                .iter()
+                .any(|(_, d)| d.target == quon_model::TargetSpec::Host))
     {
         // Verify on-disk state against the existing lock so a user
         // who just rebased onto a branch with a fresh quon.lock but
@@ -282,11 +288,7 @@ pub fn vendor_sync(
     // declared dep is Path-sourced, the generated manifest will have
     // no dependencies and we can skip running cargo vendor.
     let workspace_dir = layout.vendor_workspace_dir();
-    manifest_gen::write_vendor_workspace(
-        &workspace_dir,
-        &model.external_deps,
-        quon_model::TargetSpec::Host,
-    )?;
+    host::write_workspace(model, &workspace_dir, project_root)?;
 
     // Host-only invariant: vendor_sync mirrors the host scratch
     // workspace (generated with TargetSpec::Host above, which
@@ -295,18 +297,21 @@ pub fn vendor_sync(
     // same host filter here so a cross-only dep (e.g. `uefi` for the
     // bootloader) doesn't make us run cargo vendor for an empty host
     // workspace and then fail to find it in vendor/.
-    let has_non_path_dep = model.external_deps.iter().any(|(_, d)| {
-        d.target == quon_model::TargetSpec::Host && !matches!(d.source, DepSource::Path { .. })
-    });
-    if has_non_path_dep {
+    let source_config = if model
+        .external_deps
+        .iter()
+        .any(|(_, d)| d.target == quon_model::TargetSpec::Host)
+    {
         cargo_cmd::run_cargo_vendor(
             &workspace_dir,
             &vendor_dir,
             cargo_cmd::VendorFlags {
                 offline: opts.offline,
             },
-        )?;
-    }
+        )?
+    } else {
+        String::new()
+    };
 
     // Build lockfile entries from the declared set. Transitive deps
     // that cargo pulled into vendor/ are not recorded in quon.lock
@@ -354,7 +359,6 @@ pub fn vendor_sync(
                             source: encode_source_string(&dep.source),
                             checksum: None,
                             // Filled in by the cargo-build pass below.
-                            artifact_path: None,
                         });
                     }
                     Err(e) => {
@@ -398,7 +402,6 @@ pub fn vendor_sync(
                     source: encode_source_string(&dep.source),
                     checksum: Some(checksum),
                     // Filled in by the cargo-build pass below.
-                    artifact_path: None,
                 });
             }
         }
@@ -408,57 +411,24 @@ pub fn vendor_sync(
         return Err(Error::Diagnostics(diags));
     }
 
-    // Cargo-as-builder pass. Compile the scratch workspace so we
-    // capture the rlib / dylib paths cargo produced — this is what
-    // quon's compile path will `--extern` against. Punted to a
-    // follow-up issue: path-only models (which never run cargo
-    // vendor) do not yet trigger a cargo build either, so consumer
-    // crates that depend on a path dep will fail with a "missing
-    // artifact" diagnostic at compile time. Lepton-os doesn't use
-    // path-sourced external deps, so this is fine for v1.
-    let mut search_dirs = Vec::new();
-    if has_non_path_dep {
-        let cargo_target_dir = workspace_dir.join("target");
-        let built = cargo_cmd::run_cargo_build_vendor(
-            &workspace_dir,
-            &cargo_target_dir,
-            &vendor_dir,
-            cargo_cmd::VendorFlags {
-                offline: opts.offline,
-            },
-        )?;
-        attach_artifact_paths(&mut packages, &built.artifacts);
-        search_dirs = built.search_dirs.into_iter().collect();
-    }
-
+    // Preserve the complete source graph pin; compile during normal builds.
+    let host_lock = if model
+        .external_deps
+        .iter()
+        .any(|(_, d)| d.target == quon_model::TargetSpec::Host)
+    {
+        Some(host::pin_workspace(layout, &source_config)?)
+    } else {
+        None
+    };
     let lock = VendorLock {
         version: VendorLock::CURRENT_VERSION,
         fingerprint,
-        search_dirs,
+        host_lock,
         packages,
     };
     lock.save_atomic(&lock_path)?;
     Ok(lock)
-}
-
-/// Attach cargo's emitted artifact paths to lockfile packages.
-///
-/// Cargo's `target.name` normalises hyphens to underscores
-/// (`proc-macro2` → `proc_macro2`), but our lockfile keeps the
-/// original hyphen-bearing crate name. Match by normalising both
-/// sides to underscores. Packages whose artifact wasn't found
-/// (typically path deps that the cargo workspace doesn't include)
-/// are left with `artifact_path = None`.
-fn attach_artifact_paths(
-    packages: &mut [VendorLockPackage],
-    artifacts: &std::collections::BTreeMap<String, std::path::PathBuf>,
-) {
-    for pkg in packages.iter_mut() {
-        let normalised = pkg.name.replace('-', "_");
-        if let Some(p) = artifacts.get(&normalised) {
-            pkg.artifact_path = Some(p.clone());
-        }
-    }
 }
 
 /// Verify `quon.lock` against the live model and the on-disk
@@ -544,39 +514,8 @@ fn resolve_path_dep(project_root: &Path, path: &str) -> PathBuf {
     }
 }
 
-/// Read `quon.lock` and populate `model.external_artifacts` with the
-/// rlib / dylib path that cargo produced for each pinned external
-/// dep.
-///
-/// This is the link between the cargo-as-builder vendor pipeline (run
-/// by `quon vendor`) and quon's compile pipeline. The compile path
-/// (`compile/command_builder.rs`) consults `model.external_artifacts`
-/// when it sees a `DepResolution::External(handle)` edge, looks the
-/// dep's name up in the map, and emits `--extern <alias>=<path>` for
-/// the consumer's rustc invocation.
-///
-/// # Contract
-///
-/// - No-op if `model.external_deps` is empty **and** `quon.lock`
-///   does not exist.
-/// - Errors if `external_deps` is non-empty and `quon.lock` is
-///   missing, with an actionable diagnostic pointing the user at
-///   `quon vendor`.
-/// - Errors if `quon.lock`'s fingerprint disagrees with the live
-///   model's.
-/// - Errors if any pinned package lacks an `artifact_path` (means the
-///   lockfile predates the cargo-as-builder pipeline) or the recorded
-///   path is missing on disk (build/ was wiped). Both diagnostics
-///   point the user at `quon vendor`.
-///
-/// This function is idempotent: re-running it just re-inserts the
-/// same map entries. Cheap to call defensively on every model load.
-///
-/// # Ordering
-///
-/// Must be called **after** the build model is loaded (intern pass
-/// already ran on user-declared deps) and **before** any compile or
-/// resolve pass that consults `model.external_artifacts`.
+/// Check source pins and register a build-time job for host dependencies.
+/// Loading a project never requires compiled artifacts to exist.
 pub fn auto_register_vendored_deps(
     model: &mut BuildModel,
     layout: &BuildLayout,
@@ -612,73 +551,24 @@ pub fn auto_register_vendored_deps(
         return Ok(());
     }
 
-    // Populate the artifact map from the lockfile. The compile path
-    // looks up `external_deps[h].name` against this map to wire
-    // `--extern <alias>=<path>` for each consumer crate's
-    // `DepResolution::External(h)` edge — see
-    // `compile/command_builder.rs`.
-    //
-    // Path deps don't go through cargo build in v1, so they have no
-    // artifact_path; we silently skip them here. Anything that tries
-    // to consume them at compile time will surface a clearer "no
-    // artifact for X" diagnostic from `command_builder`. Crates-io
-    // and git entries, by contrast, *must* have an artifact_path —
-    // a missing one means the lockfile predates the cargo-as-builder
-    // pipeline and the user needs to re-run `quon vendor`.
-    let mut diags: Vec<Diagnostic> = Vec::new();
-    for pkg in &lock.packages {
-        let is_path_source = pkg.source.starts_with("path+");
-        let Some(path) = pkg.artifact_path.as_ref() else {
-            if !is_path_source {
-                diags.push(
-                    Diagnostic::error(format!(
-                        "quon.lock entry '{}' has no artifact_path",
-                        pkg.name
-                    ))
-                    .with_note(
-                        "this usually means the lockfile predates the cargo-as-builder \
-                         vendor pipeline",
-                    )
-                    .with_note("run `quon vendor` to refresh"),
-                );
-            }
-            continue;
-        };
-        if !path.exists() {
-            diags.push(
-                Diagnostic::error(format!(
-                    "quon.lock entry '{}' points at missing artifact: {}",
-                    pkg.name,
-                    path.display(),
-                ))
-                .with_note(
-                    "the cargo build/ directory was probably wiped — \
-                     run `quon vendor` to rebuild",
-                ),
-            );
-            continue;
-        }
-        // The lockfile entry preserves the user-declared dep name
-        // (hyphens intact). The compile path normalises to underscores
-        // before lookup — match that here so both sides agree on the
-        // key shape. v1 lockfile entries have no per-package target
-        // field, so they all key under `Host`; the v2 schema bump
-        // (cross-target vendored builds) will plumb the package's
-        // declared target through here.
-        let key = ExternalArtifactKey {
-            target: quon_model::TargetSpec::Host,
-            cargo_target_name: pkg.name.replace('-', "_"),
-        };
-        model.external_artifacts.insert(key, path.clone());
-    }
-    // Only host-pipeline deps use cargo's output directories, so the
-    // search dirs are keyed implicitly under `Host`.
-    model
-        .external_search_dirs
-        .extend(lock.search_dirs.iter().cloned());
-
-    if !diags.is_empty() {
-        return Err(Error::Diagnostics(diags));
+    if model
+        .external_deps
+        .iter()
+        .any(|(_, d)| d.target == quon_model::TargetSpec::Host)
+        && !model.cargo_builds.iter().any(|b| b.external)
+    {
+        model.cargo_builds.push(quon_model::CargoBuild {
+            name: "host-dependencies".into(),
+            workspace: layout.vendor_workspace_dir().to_string_lossy().into_owned(),
+            target: "host".into(),
+            roots: vec![quon_model::CargoBuildRoot {
+                package: manifest_gen::WORKSPACE_PACKAGE_NAME.into(),
+                features: vec![],
+            }],
+            outputs: vec![],
+            host_tests: false,
+            external: true,
+        });
     }
     Ok(())
 }
@@ -687,56 +577,6 @@ pub fn auto_register_vendored_deps(
 mod tests {
     use super::*;
     use quon_model::Arena;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn attach_artifact_paths_normalises_hyphens() {
-        let mut packages = vec![
-            VendorLockPackage {
-                name: "syn".into(),
-                version: "2.0.117".into(),
-                target: "host".into(),
-                kind: VendorPackageKind::Lib,
-                source: "crates-io".into(),
-                checksum: Some("sha256:a".into()),
-                artifact_path: None,
-            },
-            VendorLockPackage {
-                name: "proc-macro2".into(),
-                version: "1.0.106".into(),
-                target: "host".into(),
-                kind: VendorPackageKind::Lib,
-                source: "crates-io".into(),
-                checksum: Some("sha256:b".into()),
-                artifact_path: None,
-            },
-            VendorLockPackage {
-                name: "missing-from-cargo".into(),
-                version: "1.0.0".into(),
-                target: "host".into(),
-                kind: VendorPackageKind::Lib,
-                source: "path+../missing".into(),
-                checksum: None,
-                artifact_path: None,
-            },
-        ];
-        let mut artifacts: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
-        artifacts.insert("syn".into(), "/tmp/libsyn-1.rlib".into());
-        artifacts.insert("proc_macro2".into(), "/tmp/libproc_macro2-2.dylib".into());
-
-        attach_artifact_paths(&mut packages, &artifacts);
-
-        assert_eq!(packages[0].artifact_path, Some("/tmp/libsyn-1.rlib".into()));
-        assert_eq!(
-            packages[1].artifact_path,
-            Some("/tmp/libproc_macro2-2.dylib".into()),
-            "hyphen in lockfile name must match underscore in cargo target name"
-        );
-        assert_eq!(
-            packages[2].artifact_path, None,
-            "package not in cargo output stays None — caller decides what that means"
-        );
-    }
 
     fn minimal_layout(tmp: &Path) -> BuildLayout {
         BuildLayout::new(tmp.join("build"), "demo")
@@ -791,7 +631,8 @@ mod tests {
 
         // Synthesize a local crate on disk.
         let local_dir = project.join("helper");
-        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::create_dir_all(local_dir.join("src")).unwrap();
+        std::fs::write(local_dir.join("src/lib.rs"), "").unwrap();
         std::fs::write(
             local_dir.join("Cargo.toml"),
             b"[package]\nname=\"helper\"\nversion=\"0.7.1\"\nedition=\"2021\"\n",
@@ -867,7 +708,8 @@ mod tests {
 
         // Path-only model so we never need cargo.
         let local_dir = project.join("p");
-        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::create_dir_all(local_dir.join("src")).unwrap();
+        std::fs::write(local_dir.join("src/lib.rs"), "").unwrap();
         std::fs::write(
             local_dir.join("Cargo.toml"),
             b"[package]\nname=\"p\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
@@ -894,7 +736,8 @@ mod tests {
 
         // Vendor an initial path dep.
         let local_dir = project.join("p");
-        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::create_dir_all(local_dir.join("src")).unwrap();
+        std::fs::write(local_dir.join("src/lib.rs"), "").unwrap();
         std::fs::write(
             local_dir.join("Cargo.toml"),
             b"[package]\nname=\"p\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
@@ -996,7 +839,8 @@ mod tests {
         std::fs::create_dir_all(layout.root()).unwrap();
 
         let local_dir = project.join("helper");
-        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::create_dir_all(local_dir.join("src")).unwrap();
+        std::fs::write(local_dir.join("src/lib.rs"), "").unwrap();
         std::fs::write(
             local_dir.join("Cargo.toml"),
             b"[package]\nname=\"helper\"\nversion=\"0.7.1\"\nedition=\"2021\"\n",
@@ -1070,165 +914,25 @@ mod tests {
     // `command_builder.rs`. Tracking this separately so the empty-map
     // case doesn't get conflated with a bug.
     #[test]
-    fn auto_register_path_only_leaves_artifact_map_empty() {
+    fn auto_register_path_only_adds_a_build_job() {
         let tmp = tempfile::tempdir().unwrap();
         let (project, layout, mut model) = setup_path_only_project(tmp.path());
         vendor_sync(&model, &layout, &project, VendorOptions::default()).unwrap();
 
         auto_register_vendored_deps(&mut model, &layout, &project).unwrap();
 
-        assert!(
-            model.external_artifacts.is_empty(),
-            "v1 doesn't compile path deps, so no artifact_path is set: {:?}",
-            model.external_artifacts,
-        );
+        assert_eq!(model.cargo_builds.len(), 1);
     }
 
-    // The artifact-population happy path. Synthesise a lockfile with a
-    // crates-io-style entry whose `artifact_path` points at a real file
-    // on disk; auto_register must copy the path into
-    // model.external_artifacts under the user-declared name.
     #[test]
-    fn auto_register_populates_external_artifacts_from_lock() {
+    fn auto_register_adds_one_host_job_without_build_outputs() {
         let tmp = tempfile::tempdir().unwrap();
-        let project = tmp.path().to_path_buf();
-        let layout = minimal_layout(&project);
-
-        // Materialise a fake artifact on disk so the existence check
-        // doesn't trip.
-        let fake_artifact = project.join("fake-libsyn.rlib");
-        std::fs::write(&fake_artifact, b"<not a real rlib>").unwrap();
-
-        let mut model = model_with_deps(vec![external_dep(
-            "syn",
-            DepSource::CratesIo {
-                version: "2.0".into(),
-            },
-        )]);
-        let fingerprint =
-            fingerprint::fingerprint_external_deps(&model.external_deps, &model.targets);
-        let lock = VendorLock {
-            version: VendorLock::CURRENT_VERSION,
-            fingerprint,
-            search_dirs: Vec::new(),
-            packages: vec![VendorLockPackage {
-                name: "syn".into(),
-                version: "2.0.117".into(),
-                target: "host".into(),
-                kind: VendorPackageKind::Lib,
-                source: "crates-io".into(),
-                checksum: Some("sha256:x".into()),
-                artifact_path: Some(fake_artifact.clone()),
-            }],
-        };
-        let lock_path = layout.quon_lock(&project);
-        std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
-        lock.save_atomic(&lock_path).unwrap();
-
+        let (project, layout, mut model) = setup_path_only_project(tmp.path());
+        vendor_sync(&model, &layout, &project, VendorOptions::default()).unwrap();
         auto_register_vendored_deps(&mut model, &layout, &project).unwrap();
-
-        assert_eq!(model.external_artifacts.len(), 1);
-        assert_eq!(
-            model.external_artifacts.get(&ExternalArtifactKey {
-                target: quon_model::TargetSpec::Host,
-                cargo_target_name: "syn".into(),
-            }),
-            Some(&fake_artifact),
-        );
-    }
-
-    // An old lockfile has no artifact_path. Auto-registration must not
-    // carry on with an empty map, or the consumer's compile fails with a
-    // confusing "missing extern" error. A recorded path that was wiped
-    // (e.g. `rm -rf build/`) gets its own message so the diagnostic can
-    // suggest the right fix.
-    #[test]
-    fn auto_register_errors_when_artifact_is_unusable() {
-        let cases = [
-            ("artifact_path missing from lock", None, "no artifact_path"),
-            (
-                "artifact file missing on disk",
-                Some("does-not-exist.rlib"),
-                "missing artifact",
-            ),
-        ];
-        for (name, artifact, expected) in cases {
-            let tmp = tempfile::tempdir().unwrap();
-            let project = tmp.path().to_path_buf();
-            let layout = minimal_layout(&project);
-
-            let mut model = model_with_deps(vec![external_dep(
-                "syn",
-                DepSource::CratesIo {
-                    version: "2.0".into(),
-                },
-            )]);
-            let fingerprint =
-                fingerprint::fingerprint_external_deps(&model.external_deps, &model.targets);
-            let lock = VendorLock {
-                version: VendorLock::CURRENT_VERSION,
-                fingerprint,
-                search_dirs: Vec::new(),
-                packages: vec![VendorLockPackage {
-                    name: "syn".into(),
-                    version: "2.0.117".into(),
-                    target: "host".into(),
-                    kind: VendorPackageKind::Lib,
-                    source: "crates-io".into(),
-                    checksum: Some("sha256:x".into()),
-                    artifact_path: artifact.map(|f| project.join(f)),
-                }],
-            };
-            let lock_path = layout.quon_lock(&project);
-            std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
-            lock.save_atomic(&lock_path).unwrap();
-
-            let err = auto_register_vendored_deps(&mut model, &layout, &project).expect_err("fail");
-            let msg = err.to_string();
-            assert!(msg.contains(expected), "{name}: {msg}");
-            assert!(msg.contains("quon vendor"), "{name}: {msg}");
-        }
-    }
-
-    // Defensive call pattern: callers may auto_register on every model
-    // load. Re-running must produce the same artifact map.
-    #[test]
-    fn auto_register_is_idempotent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let project = tmp.path().to_path_buf();
-        let layout = minimal_layout(&project);
-        let fake_artifact = project.join("fake-libsyn.rlib");
-        std::fs::write(&fake_artifact, b"x").unwrap();
-
-        let mut model = model_with_deps(vec![external_dep(
-            "syn",
-            DepSource::CratesIo {
-                version: "2.0".into(),
-            },
-        )]);
-        let fingerprint =
-            fingerprint::fingerprint_external_deps(&model.external_deps, &model.targets);
-        let lock = VendorLock {
-            version: VendorLock::CURRENT_VERSION,
-            fingerprint,
-            search_dirs: Vec::new(),
-            packages: vec![VendorLockPackage {
-                name: "syn".into(),
-                version: "2.0.117".into(),
-                target: "host".into(),
-                kind: VendorPackageKind::Lib,
-                source: "crates-io".into(),
-                checksum: Some("sha256:x".into()),
-                artifact_path: Some(fake_artifact.clone()),
-            }],
-        };
-        let lock_path = layout.quon_lock(&project);
-        std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
-        lock.save_atomic(&lock_path).unwrap();
-
         auto_register_vendored_deps(&mut model, &layout, &project).unwrap();
-        let before = model.external_artifacts.clone();
-        auto_register_vendored_deps(&mut model, &layout, &project).unwrap();
-        assert_eq!(model.external_artifacts, before);
+        assert_eq!(model.cargo_builds.len(), 1);
+        assert!(model.cargo_builds[0].external);
+        assert!(!layout.vendor_workspace_dir().join("target").exists());
     }
 }

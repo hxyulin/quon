@@ -39,6 +39,16 @@ pub struct ArtifactMap {
     link_search: BTreeMap<UnitId, Vec<String>>,
 }
 
+/// Libraries needed to link and fingerprint a direct Cargo consumer.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CargoLibraries {
+    pub search_dirs: Vec<PathBuf>,
+    /// Original Cargo build-script paths, preserving native/framework kinds.
+    pub link_search: Vec<String>,
+    /// Exact Cargo-reported libraries and metadata, plus native library files.
+    pub inputs: Vec<PathBuf>,
+}
+
 /// Read access to the outputs of nodes that have already run.
 ///
 /// Per-node helpers (ESP, image, rule, build step, crate compile) take
@@ -47,6 +57,11 @@ pub struct ArtifactMap {
 /// its inputs without a lock or a copy. Tests pass an [`ArtifactMap`]
 /// filled by hand.
 pub trait ArtifactLookup: Sync {
+    /// A named output of a Cargo dependency job and its transitive libraries.
+    fn cargo(&self, _build: usize, _name: &str) -> Option<(&Path, &CargoLibraries)> {
+        None
+    }
+
     /// Primary artifact of a declared crate.
     fn get(&self, h: Handle<CrateDef>) -> Option<&Path>;
     /// Primary artifact of a build unit (declared or vendored crate).

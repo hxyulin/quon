@@ -63,6 +63,9 @@ pub(crate) fn command(
         .arg("--no-default-features")
         .envs(&model.env)
         .env("RUSTC", &ctx.rustc_info.rustc_path);
+    if build.external {
+        cmd.arg("--frozen").arg("--offline");
+    }
     if workspace.join("Cargo.lock").is_file() {
         cmd.arg("--locked");
     }
@@ -177,6 +180,15 @@ pub(crate) fn execute(
     stderr: &mut Vec<u8>,
 ) -> Result<NodeData> {
     let build = &model.cargo_builds[index];
+    let external = if build.external {
+        Some(crate::vendor::host::prepare(
+            model,
+            &ctx.layout,
+            &resolved.project_root,
+        )?)
+    } else {
+        None
+    };
     let with_flags = build.outputs.iter().any(|o| !o.rustc_flags.is_empty());
     let invocations: Vec<Option<&CargoBuildOutput>> = if with_flags {
         build
@@ -192,13 +204,17 @@ pub(crate) fn execute(
     let mut messages = Vec::new();
     let mut script_env = BTreeMap::new();
     for selected in invocations {
-        let subcommand = match (ctx.driver(), build.host_tests, selected.is_some()) {
-            (DriverKind::Clippy, _, true) => "rustc",
-            (DriverKind::Clippy, _, false) => "clippy",
-            (DriverKind::Check, _, false) => "check",
-            (DriverKind::Rustc, true, _) => "test",
-            (_, _, true) => "rustc",
-            _ => "build",
+        let subcommand = if build.external {
+            "build"
+        } else {
+            match (ctx.driver(), build.host_tests, selected.is_some()) {
+                (DriverKind::Clippy, _, true) => "rustc",
+                (DriverKind::Clippy, _, false) => "clippy",
+                (DriverKind::Check, _, false) => "check",
+                (DriverKind::Rustc, true, _) => "test",
+                (_, _, true) => "rustc",
+                _ => "build",
+            }
         };
         let mut cmd = command(ctx, model, resolved, build, subcommand, workers)?;
         if ctx.driver() == DriverKind::Clippy && selected.is_some() {
@@ -223,7 +239,7 @@ pub(crate) fn execute(
         if ctx.driver() != DriverKind::Rustc && selected.is_some() {
             extra.push("--emit=metadata".into());
         }
-        if ctx.driver() == DriverKind::Clippy {
+        if ctx.driver() == DriverKind::Clippy && !build.external {
             extra.extend(ctx.lint_args.iter().cloned());
         }
         if !extra.is_empty() {
@@ -337,6 +353,113 @@ pub(crate) fn execute(
         }
         published.insert(u.name.clone(), (Some(paths.output_path), artifact.fresh));
     }
+    let mut library_inputs = crate::compile::extern_map::CargoLibraries::default();
+    if let Some(metadata) = external {
+        let libraries: Vec<_> = artifacts
+            .iter()
+            .cloned()
+            .filter_map(crate::cargo::library)
+            .collect();
+        library_inputs.search_dirs = crate::cargo::search_dirs(&libraries).into_iter().collect();
+        library_inputs.inputs = libraries
+            .iter()
+            .flat_map(|lib| std::iter::once(lib.linkable.clone()).chain(lib.metadata.clone()))
+            .collect();
+        // A native library can change while its Rust wrapper stays byte-identical.
+        // Include the files from Cargo's build-script link-search directories.
+        for message in &messages {
+            if let Message::BuildScriptExecuted(script) = message {
+                for linked in &script.linked_paths {
+                    if !library_inputs
+                        .link_search
+                        .iter()
+                        .any(|p| p == linked.as_str())
+                    {
+                        library_inputs.link_search.push(linked.to_string());
+                    }
+                    let dir = PathBuf::from(
+                        linked
+                            .as_str()
+                            .split_once('=')
+                            .map_or(linked.as_str(), |(_, path)| path),
+                    );
+                    if dir.is_dir() {
+                        library_inputs.search_dirs.push(dir.clone());
+                        for entry in std::fs::read_dir(&dir).map_err(|source| Error::Io {
+                            path: dir.clone(),
+                            source,
+                        })? {
+                            let path = entry
+                                .map_err(|source| Error::Io {
+                                    path: dir.clone(),
+                                    source,
+                                })?
+                                .path();
+                            if path.is_file() {
+                                library_inputs.inputs.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        library_inputs.inputs.sort();
+        library_inputs.inputs.dedup();
+        library_inputs.search_dirs.sort();
+        library_inputs.search_dirs.dedup();
+        let resolve = metadata.resolve.as_ref().ok_or_else(|| {
+            Error::Compile("host dependencies: Cargo returned no resolved graph".into())
+        })?;
+        let root = metadata.root_package().ok_or_else(|| {
+            Error::Compile("host dependencies: Cargo returned no root package".into())
+        })?;
+        let node = resolve
+            .nodes
+            .iter()
+            .find(|n| n.id == root.id)
+            .ok_or_else(|| {
+                Error::Compile("host dependency root is absent from Cargo's graph".into())
+            })?;
+        let target = target_dir(ctx, build).join(&ctx.rustc_info.host_triple);
+        for (_, dep) in model
+            .external_deps
+            .iter()
+            .filter(|(_, d)| d.target == quon_model::TargetSpec::Host)
+        {
+            let id = node
+                .deps
+                .iter()
+                .find(|edge| {
+                    metadata.packages.iter().any(|p| {
+                        p.id == edge.pkg && p.name.replace('-', "_") == dep.name.replace('-', "_")
+                    })
+                })
+                .map(|edge| &edge.pkg)
+                .ok_or_else(|| {
+                    Error::Compile(format!(
+                        "host dependency {} is absent from Cargo's graph",
+                        dep.name
+                    ))
+                })?;
+            let library = libraries
+                .iter()
+                .find(|lib| {
+                    &lib.artifact.package_id == id
+                        && (lib.artifact.target.is_proc_macro()
+                            || lib.linkable.starts_with(&target))
+                })
+                .ok_or_else(|| {
+                    Error::Compile(format!(
+                        "Cargo reported no library for host dependency {} ({id})",
+                        dep.name
+                    ))
+                })?;
+            published.insert(
+                dep.name.replace('-', "_"),
+                (Some(library.linkable.clone()), library.artifact.fresh),
+            );
+        }
+    }
     let bytes = serde_json::to_vec(&messages)
         .map_err(|e| Error::Compile(format!("serialize Cargo outputs: {e}")))?;
     crate::files::write_atomic(
@@ -383,6 +506,7 @@ pub(crate) fn execute(
     }
     Ok(NodeData::Cargo {
         outputs: published,
+        libraries: library_inputs,
         identities,
     })
 }

@@ -52,7 +52,7 @@
 use crate::error::{Diagnostic, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// What rustc crate kind cargo emitted for a vendored package.
 ///
@@ -129,23 +129,19 @@ pub struct VendorLockPackage {
     /// user edits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum: Option<String>,
-    /// Absolute path to the artifact (`.rlib` for libs, `.dylib`/`.so`/
-    /// `.dll` for proc-macros) that cargo produced when building the
-    /// scratch vendor workspace. Captured from `cargo build
-    /// --message-format=json`. `None` for fresh lockfiles written
-    /// before the cargo-build step ran (e.g. lockfiles from older
-    /// quon versions, or path-only models that skipped the build).
-    ///
-    /// `quon build` consults this path via `command_builder` to wire
-    /// `--extern <alias>=<path>` for consumer crates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artifact_path: Option<PathBuf>,
 }
 
 /// Default value for [`VendorLockPackage::target`] when deserialising
 /// a v1 lockfile (see the schema-v1 note on the struct).
 fn default_target() -> String {
     "host".to_string()
+}
+
+/// Portable Cargo source pins and source replacement configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSourcePin {
+    pub lockfile: String,
+    pub config: String,
 }
 
 /// Top-level `quon.lock` document.
@@ -157,15 +153,10 @@ pub struct VendorLock {
     /// see [`super::fingerprint`]. A mismatch between this and the
     /// live model means the user edited deps without re-vendoring.
     pub fingerprint: String,
-    /// Directories holding every library cargo built for the host
-    /// vendor workspace, transitive deps included. Consumers of a
-    /// host external dep get one `-L dependency=` per entry so rustc
-    /// can load the dep's own deps. Nightly cargo (1.101+) gives each
-    /// unit its own directory, so the parent of `artifact_path` alone
-    /// is not enough. Absent in lockfiles from older quon versions
-    /// and in path-only models; additive, so no schema bump.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub search_dirs: Vec<PathBuf>,
+    /// Cargo.lock for the generated host dependency workspace. Contains source
+    /// versions and checksums, never compiled artifact paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_lock: Option<HostSourcePin>,
     /// Vendored packages, serialised as a TOML array of tables.
     #[serde(rename = "package", default)]
     pub packages: Vec<VendorLockPackage>,
@@ -184,13 +175,14 @@ impl VendorLock {
     ///   the host pipeline, once for a cross target — and the
     ///   compile-side lookup can disambiguate between them. v1
     ///   lockfiles still load (see [`Self::load`]).
-    pub const CURRENT_VERSION: u32 = 2;
+    /// - **v3**: portable host source pins replace compiled artifact paths.
+    pub const CURRENT_VERSION: u32 = 3;
 
     /// Lockfile schema versions this build of quon understands. v1 is
     /// kept readable so a `git pull` that brings in a cross-target
     /// dep doesn't force every collaborator into a manual re-vendor;
     /// the next `quon vendor` rewrites at [`Self::CURRENT_VERSION`].
-    const SUPPORTED_VERSIONS: &'static [u32] = &[1, 2];
+    const SUPPORTED_VERSIONS: &'static [u32] = &[1, 2, 3];
 
     /// Construct an empty lock with a placeholder fingerprint.
     ///
@@ -201,7 +193,7 @@ impl VendorLock {
         Self {
             version: Self::CURRENT_VERSION,
             fingerprint: fingerprint.into(),
-            search_dirs: Vec::new(),
+            host_lock: None,
             packages: Vec::new(),
         }
     }
@@ -275,7 +267,7 @@ impl VendorLock {
         let to_write = VendorLock {
             version: Self::CURRENT_VERSION,
             fingerprint: self.fingerprint.clone(),
-            search_dirs: self.search_dirs.clone(),
+            host_lock: self.host_lock.clone(),
             packages: self.packages.clone(),
         };
 
@@ -311,7 +303,10 @@ mod tests {
         VendorLock {
             version: VendorLock::CURRENT_VERSION,
             fingerprint: "sha256:deadbeef".into(),
-            search_dirs: vec![PathBuf::from("/build/target/release/deps")],
+            host_lock: Some(HostSourcePin {
+                lockfile: "version = 4\n".into(),
+                config: String::new(),
+            }),
             packages: vec![
                 VendorLockPackage {
                     name: "bitflags".into(),
@@ -320,9 +315,6 @@ mod tests {
                     kind: VendorPackageKind::Lib,
                     source: "crates-io".into(),
                     checksum: Some("sha256:aaaa".into()),
-                    artifact_path: Some(PathBuf::from(
-                        "/build/target/release/deps/libbitflags-abcd.rlib",
-                    )),
                 },
                 VendorLockPackage {
                     name: "bitflags".into(),
@@ -331,9 +323,6 @@ mod tests {
                     kind: VendorPackageKind::Lib,
                     source: "crates-io".into(),
                     checksum: Some("sha256:aaaa".into()),
-                    artifact_path: Some(PathBuf::from(
-                        "/build/cross/kernel/deps/libbitflags-wxyz.rlib",
-                    )),
                 },
                 VendorLockPackage {
                     name: "syn".into(),
@@ -342,9 +331,6 @@ mod tests {
                     kind: VendorPackageKind::ProcMacro,
                     source: "crates-io".into(),
                     checksum: Some("sha256:cccc".into()),
-                    artifact_path: Some(PathBuf::from(
-                        "/build/target/release/deps/libsyn-mnop.dylib",
-                    )),
                 },
                 VendorLockPackage {
                     name: "tokio".into(),
@@ -353,9 +339,6 @@ mod tests {
                     kind: VendorPackageKind::Lib,
                     source: "git+https://github.com/tokio-rs/tokio#abc1234".into(),
                     checksum: Some("sha256:bbbb".into()),
-                    artifact_path: Some(PathBuf::from(
-                        "/build/target/release/deps/libtokio-efgh.rlib",
-                    )),
                 },
                 VendorLockPackage {
                     name: "local-helper".into(),
@@ -364,9 +347,6 @@ mod tests {
                     kind: VendorPackageKind::Lib,
                     source: "path+../helper".into(),
                     checksum: None,
-                    artifact_path: Some(PathBuf::from(
-                        "/build/target/release/deps/liblocal_helper-ijkl.rlib",
-                    )),
                 },
             ],
         }
@@ -382,17 +362,32 @@ mod tests {
         assert_eq!(loaded, lock);
     }
 
-    // Old lockfiles (quon < cargo-as-builder) lack the `artifact_path`
-    // field. Loading them must succeed with `artifact_path = None` so
-    // upgrades don't force a re-vendor; the auto_register pass can
-    // detect the missing path and either run the cargo-build step or
-    // surface a "rerun quon vendor" diagnostic, depending on context.
-    //
-    // Also exercises the v1 → v2 schema migration: pre-cross-target
-    // lockfiles have no `target` or `kind` fields per package. The
-    // `#[serde(default)]` attributes on those fields must produce
-    // `target = "host"`, `kind = Lib` — matching the v1 invariant
-    // that everything was a host-targeted lib.
+    #[test]
+    fn legacy_machine_paths_are_ignored_and_removed_on_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("quon.lock");
+        std::fs::write(
+            &path,
+            r#"version = 2
+fingerprint = "sha256:abc"
+search_dirs = ["/another-machine/target/deps"]
+[[package]]
+name = "helper"
+version = "0.1.0"
+source = "path+helper"
+artifact_path = "/another-machine/target/libhelper.rlib"
+"#,
+        )
+        .unwrap();
+        let lock = VendorLock::load(&path).unwrap().unwrap();
+        assert_eq!(lock.packages[0].name, "helper");
+        lock.save_atomic(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("version = 3"));
+        assert!(!text.contains("artifact_path") && !text.contains("search_dirs"));
+    }
+
+    // Older source-only files keep their original target/kind defaults.
     #[test]
     fn loads_v1_lockfile_with_target_kind_defaults() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -413,10 +408,7 @@ checksum = "sha256:aaaa"
         let loaded = VendorLock::load(&p).expect("load").expect("present");
         assert_eq!(loaded.version, 1, "load must preserve the on-disk version");
         assert_eq!(loaded.packages.len(), 1);
-        assert!(
-            loaded.packages[0].artifact_path.is_none(),
-            "absent field must deserialise to None"
-        );
+
         assert_eq!(
             loaded.packages[0].target, "host",
             "v1 packages migrate to target=host"
@@ -452,7 +444,7 @@ checksum = "sha256:aaaa"
         loaded.save_atomic(&p).expect("save");
         let body = std::fs::read_to_string(&p).expect("read");
         assert!(
-            body.contains("version = 2"),
+            body.contains("version = 3"),
             "v1 lockfile must round-trip as v2; got: {body}"
         );
         let reloaded = VendorLock::load(&p).expect("reload").expect("present");
@@ -511,7 +503,7 @@ fingerprint = "sha256:xx"
         let lock = VendorLock {
             version: 42, // bogus
             fingerprint: "sha256:cafe".into(),
-            search_dirs: Vec::new(),
+            host_lock: None,
             packages: Vec::new(),
         };
         lock.save_atomic(&p).expect("save");
@@ -553,7 +545,7 @@ fingerprint = "sha256:xx"
         let lock = VendorLock {
             version: VendorLock::CURRENT_VERSION,
             fingerprint: "sha256:x".into(),
-            search_dirs: Vec::new(),
+            host_lock: None,
             packages: vec![VendorLockPackage {
                 name: "syn".into(),
                 version: "2.0.117".into(),
@@ -561,7 +553,6 @@ fingerprint = "sha256:xx"
                 kind: VendorPackageKind::ProcMacro,
                 source: "crates-io".into(),
                 checksum: Some("sha256:y".into()),
-                artifact_path: None,
             }],
         };
         let toml = toml::to_string_pretty(&lock).expect("serialise");
@@ -576,7 +567,7 @@ fingerprint = "sha256:xx"
         let lock = VendorLock {
             version: VendorLock::CURRENT_VERSION,
             fingerprint: "sha256:x".into(),
-            search_dirs: Vec::new(),
+            host_lock: None,
             packages: vec![VendorLockPackage {
                 name: "local".into(),
                 version: "0.1.0".into(),
@@ -584,7 +575,6 @@ fingerprint = "sha256:xx"
                 kind: VendorPackageKind::Lib,
                 source: "path+../local".into(),
                 checksum: None,
-                artifact_path: None,
             }],
         };
         let toml = toml::to_string_pretty(&lock).expect("serialise");

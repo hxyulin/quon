@@ -270,6 +270,13 @@ pub fn build_dag_with(
             dag.insert_node(DagNode::Compile(id));
         }
     }
+    for (_, unit) in units.iter() {
+        for dep in &unit.deps {
+            if let DepTarget::Cargo { build, .. } = dep.target {
+                dag.insert_node(DagNode::Cargo(build));
+            }
+        }
+    }
     for (id, _) in units.runs() {
         dag.insert_node(DagNode::RunBuildScript(id));
     }
@@ -308,6 +315,12 @@ pub fn build_dag_with(
     Ok(dag)
 }
 
+/// The job that publishes this unit, which may publish several named outputs.
+pub(crate) fn unit_node(model: &BuildModel, units: &UnitGraph, id: UnitId) -> DagNode {
+    crate::cargo_backend::output_build(model, units, id)
+        .map_or(DagNode::Compile(id), DagNode::Cargo)
+}
+
 /// The nodes `node` reads outputs from, or must run after.
 ///
 /// | Node | Inputs |
@@ -325,12 +338,6 @@ pub fn build_dag_with(
 /// a vendored dep is a `Compile` → `Compile` edge, resolved in
 /// [`crate::unit::lower`]. Vendored units link the sysroot but not the
 /// config crate.
-/// The job that publishes this unit, which may publish several named outputs.
-pub(crate) fn unit_node(model: &BuildModel, units: &UnitGraph, id: UnitId) -> DagNode {
-    crate::cargo_backend::output_build(model, units, id)
-        .map_or(DagNode::Compile(id), DagNode::Cargo)
-}
-
 pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNode> {
     let compile_of = |h: Handle<CrateDef>| units.unit_of(h).map(|u| unit_node(model, units, u));
     // Names are looked up in the unified artifact namespace: a crate
@@ -359,8 +366,10 @@ pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNo
                 }
             }
             for dep in &unit.deps {
-                if let DepTarget::Unit(d) = dep.target {
-                    out.push(unit_node(model, units, d));
+                match dep.target {
+                    DepTarget::Unit(d) => out.push(unit_node(model, units, d)),
+                    DepTarget::Cargo { build, .. } => out.push(DagNode::Cargo(build)),
+                    _ => {}
                 }
             }
             out.extend(unit.order_deps.iter().map(|&d| unit_node(model, units, d)));

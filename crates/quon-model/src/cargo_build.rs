@@ -12,6 +12,9 @@ pub struct CargoBuild {
     pub roots: Vec<CargoBuildRoot>,
     pub outputs: Vec<CargoBuildOutput>,
     pub host_tests: bool,
+    /// Compile the source-pinned host Dependency set in a generated workspace.
+    #[serde(default)]
+    pub external: bool,
 }
 
 /// A package selected on Cargo's command line.

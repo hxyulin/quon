@@ -36,7 +36,7 @@ pub struct VendorCrateBuild {
     pub crate_id: CrateId,
     /// Cargo-normalised name (`-` → `_`) — the form used in
     /// `--extern <name>=<path>`, in artifact filenames, and as the
-    /// lookup key in [`quon_model::ExternalArtifactKey`]. Stored
+    /// lookup key in the vendor context. Stored
     /// alongside `crate_id.name` (which keeps the user-facing
     /// hyphenated form) so the scheduler doesn't need to re-derive it.
     pub cargo_target_name: String,

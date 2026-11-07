@@ -2,7 +2,7 @@ use crate::handle::{Arena, Handle, Named};
 use crate::kconfig::{ConfigOptionDef, ConfigValue, PresetDef};
 use crate::source::SourceSpan;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(crate) fn default_true() -> bool {
@@ -33,38 +33,6 @@ pub struct BuildModel {
     pub rules: Arena<RuleDef>,
     pub pipelines: Arena<PipelineDef>,
     pub external_deps: Arena<ExternalDepDef>,
-    /// Map of `(target, cargo-target-name)` → absolute path of the
-    /// rlib (for libs) or dylib (for proc-macros) that satisfies it.
-    ///
-    /// Populated by `vendor::auto_register_vendored_deps` from
-    /// `quon.lock` after `quon vendor` has run. Consumed by the
-    /// compile path: `compile::command_builder` looks up each
-    /// `DepResolution::External(handle)` against this map (using the
-    /// dep's declared target and the cargo-normalised crate name) and
-    /// emits `--extern <alias>=<path>` for the consumer's rustc
-    /// invocation.
-    ///
-    /// `target = Host` covers the cargo-as-builder pipeline (host
-    /// proc-macros, host helper crates). Cross-target keys cover the
-    /// quon-driven rustc pipeline added in v2 (e.g. `bitflags`
-    /// compiled against the kernel target with the quon-built
-    /// sysroot).
-    ///
-    /// Runtime-only — never serialised. The on-disk source of truth
-    /// is `quon.lock`; the in-memory map is a load-time cache that
-    /// the compile path consults. `#[serde(skip)]` keeps the model's
-    /// canonical JSON shape stable across vendor reruns and avoids
-    /// the JSON-string-key constraint a `BTreeMap` with a struct key
-    /// would otherwise impose.
-    #[serde(skip)]
-    pub external_artifacts: BTreeMap<ExternalArtifactKey, PathBuf>,
-    /// Directories holding the host vendor build's libraries,
-    /// transitive deps included. `compile::command_builder` adds one
-    /// `-L dependency=` per entry to any crate with a host external
-    /// dep. Populated from `quon.lock` alongside
-    /// [`Self::external_artifacts`]; runtime-only for the same reasons.
-    #[serde(skip)]
-    pub external_search_dirs: BTreeSet<PathBuf>,
     /// EFI System Partition declarations. Each entry describes a set of
     /// compiled artifacts to be assembled into a FAT-layout directory
     /// under `build/cross/<target>/<profile>/esp/<name>/`. Consumed by
@@ -436,9 +404,6 @@ pub struct ProfileDef {
 /// user-defined target whose name resolves to a handle in the
 /// `targets` arena.
 ///
-/// Implements `Ord`/`Hash` so it can serve as a `BTreeMap`/`HashMap`
-/// key — used by `BuildModel::external_artifacts` to disambiguate
-/// host-built and cross-built copies of the same crate name.
 #[derive(
     Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash,
 )]
@@ -447,26 +412,6 @@ pub enum TargetSpec {
     #[default]
     Host,
     Cross(Handle<TargetDef>),
-}
-
-/// Composite key for `BuildModel::external_artifacts`.
-///
-/// `target` is the compile target the artifact was built against.
-/// `cargo_target_name` is the cargo-normalised crate name (hyphens
-/// replaced with underscores: `proc-macro2` → `proc_macro2`). The
-/// compile path normalises user-declared dep names to this form
-/// before lookup so the map matches both the cargo-as-builder
-/// pipeline (which emits underscore-normalised names from `cargo
-/// metadata`) and direct user declarations.
-///
-/// Why a composite key rather than a nested `BTreeMap<TargetSpec,
-/// BTreeMap<String, PathBuf>>`: lookups are always `(target, name)`
-/// pairs — never "all artifacts for a target" or "all targets for
-/// a name". Flat keying keeps the lookup a single hash/compare.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExternalArtifactKey {
-    pub target: TargetSpec,
-    pub cargo_target_name: String,
 }
 
 /// A group of crates with shared compilation behavior.

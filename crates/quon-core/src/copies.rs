@@ -190,7 +190,7 @@ fn causes(
                         };
                         Some((unit(entries, to).package.name.clone(), to))
                     }
-                    DepTarget::Prebuilt { .. } | DepTarget::Missing { .. } => None,
+                    DepTarget::Cargo { .. } | DepTarget::Missing { .. } => None,
                 })
                 .collect()
         };

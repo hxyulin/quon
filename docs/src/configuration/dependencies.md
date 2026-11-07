@@ -92,9 +92,19 @@ quon vendor --offline    # No network access (lockfile must exist)
 1. Quon generates a scratch `Cargo.toml` from the declared `Dependency`
    items.
 2. It runs `cargo vendor` to download and populate `./vendor/`.
-3. It writes `quon.lock`, which pins every dependency with checksums.
-4. On subsequent builds, Quon automatically registers vendored crates into the
-   build model and compiles them with `rustc` alongside your project crates.
+3. It writes `quon.lock`, including source checksums and the generated
+   host workspace's `Cargo.lock` and source replacement configuration.
+4. A normal build adds a Cargo job for host dependencies. Direct consumer
+   crates wait for that job and link its reported libraries. Cross-target
+   dependencies use Quon's direct compilation pipeline.
+
+Vendoring never compiles Rust sources. The lock contains source pins, not
+machine-specific artifact paths. Host path dependencies build through Cargo
+and track their own files, build scripts and transitive dependencies. A cold
+checkout recreates its generated host workspace from `quon.lock`. Commit the
+vendor tree and lock together for offline builds. Older locks remain readable;
+run `quon vendor` once to add portable host pins if the old generated workspace
+is unavailable.
 
 For cross-target dependencies, Cargo metadata supplies the locked source
 locations. Quon loads the generated workspace through the same package

@@ -56,6 +56,7 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
             roots: Vec::new(),
             outputs: Vec::new(),
             host_tests: false,
+            external: false,
         };
         let index = raw.cargo_builds.len();
         for root in &roots {
@@ -213,6 +214,7 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
             roots: Vec::new(),
             outputs: Vec::new(),
             host_tests: true,
+            external: false,
         };
         for name in packages {
             let pkg = member(metadata, &name)?;
@@ -547,50 +549,20 @@ fn placeholder(
 }
 
 fn package_env(pkg: &Package) -> BTreeMap<String, String> {
-    let opt = |s: &Option<String>| s.clone().unwrap_or_default();
-    [
-        ("CARGO_PKG_NAME", pkg.name.to_string()),
-        ("CARGO_PKG_VERSION", pkg.version.to_string()),
-        ("CARGO_PKG_VERSION_MAJOR", pkg.version.major.to_string()),
-        ("CARGO_PKG_VERSION_MINOR", pkg.version.minor.to_string()),
-        ("CARGO_PKG_VERSION_PATCH", pkg.version.patch.to_string()),
-        ("CARGO_PKG_VERSION_PRE", pkg.version.pre.to_string()),
-        ("CARGO_PKG_AUTHORS", pkg.authors.join(":")),
-        ("CARGO_PKG_DESCRIPTION", opt(&pkg.description)),
-        ("CARGO_PKG_HOMEPAGE", opt(&pkg.homepage)),
-        ("CARGO_PKG_REPOSITORY", opt(&pkg.repository)),
-        ("CARGO_PKG_LICENSE", opt(&pkg.license)),
-        (
-            "CARGO_PKG_LICENSE_FILE",
-            pkg.license_file
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        ),
-        (
-            "CARGO_PKG_README",
-            pkg.readme
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        ),
-        (
-            "CARGO_PKG_RUST_VERSION",
-            pkg.rust_version
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        ),
-        (
-            "CARGO_MANIFEST_DIR",
-            pkg.manifest_path
-                .parent()
-                .expect("manifest parent")
-                .to_string(),
-        ),
-        ("CARGO_MANIFEST_PATH", pkg.manifest_path.to_string()),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.into(), v))
-    .collect()
+    let metadata = crate::manifest::workspace::PackageMetadata {
+        authors: pkg.authors.clone(),
+        description: pkg.description.clone(),
+        homepage: pkg.homepage.clone(),
+        repository: pkg.repository.clone(),
+        license: pkg.license.clone(),
+        license_file: pkg.license_file.as_ref().map(ToString::to_string),
+        readme: pkg.readme.as_ref().map(ToString::to_string),
+        rust_version: pkg.rust_version.as_ref().map(ToString::to_string),
+    };
+    crate::cargo::package_env(
+        pkg.name.as_str(),
+        &pkg.version,
+        &metadata,
+        pkg.manifest_path.as_std_path(),
+    )
 }

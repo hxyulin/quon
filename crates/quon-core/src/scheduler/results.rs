@@ -30,6 +30,9 @@ pub enum NodeData {
     /// Published Cargo outputs and the freshness Cargo reported for each.
     Cargo {
         outputs: std::collections::BTreeMap<String, (Option<PathBuf>, bool)>,
+        /// Library directories for direct consumers of a Cargo dependency job.
+        #[serde(default)]
+        libraries: crate::compile::extern_map::CargoLibraries,
         /// Cargo's intermediate artifact identities, used to count copies
         /// without resolving its dependency graph a second time.
         identities: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -108,6 +111,20 @@ impl<'a> ResultView<'a> {
 }
 
 impl ArtifactLookup for ResultView<'_> {
+    fn cargo(
+        &self,
+        build: usize,
+        name: &str,
+    ) -> Option<(&Path, &crate::compile::extern_map::CargoLibraries)> {
+        let NodeData::Cargo {
+            outputs, libraries, ..
+        } = &self.node(DagNode::Cargo(build))?.data
+        else {
+            return None;
+        };
+        Some((outputs.get(name)?.0.as_deref()?, libraries))
+    }
+
     fn get(&self, h: Handle<CrateDef>) -> Option<&Path> {
         self.unit(self.units.unit_of(h)?)
     }

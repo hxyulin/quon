@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result};
 use cargo_metadata::{Artifact, Message, Metadata, MetadataCommand, TargetKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Discover workspace members without resolving or downloading dependencies.
@@ -43,47 +43,51 @@ pub(crate) fn libraries(stdout: &[u8]) -> impl Iterator<Item = LibraryArtifact> 
         let Message::CompilerArtifact(artifact) = message.ok()? else {
             return None;
         };
-        let proc_macro = artifact.target.kind.contains(&TargetKind::ProcMacro);
-        if !proc_macro
-            && !artifact
-                .target
-                .kind
-                .iter()
-                .any(|k| matches!(k, TargetKind::Lib | TargetKind::RLib))
-        {
-            return None;
-        }
-        let metadata = if proc_macro {
-            None
-        } else {
-            artifact
-                .filenames
-                .iter()
-                .find(|p| has_extension(p.as_std_path(), &["rmeta"]))
-                .map(|p| p.clone().into_std_path_buf())
-        };
-        let linkable = if proc_macro {
-            artifact
-                .filenames
-                .iter()
-                .find(|p| has_extension(p.as_std_path(), &["dylib", "so", "dll"]))?
-                .clone()
-                .into_std_path_buf()
-        } else {
-            let reported = artifact
-                .filenames
-                .iter()
-                .find(|p| has_extension(p.as_std_path(), &["rlib"]))?;
-            metadata
-                .as_ref()
-                .map(|m| m.with_extension("rlib"))
-                .unwrap_or_else(|| reported.clone().into_std_path_buf())
-        };
-        Some(LibraryArtifact {
-            artifact,
-            linkable,
-            metadata,
-        })
+        library(artifact)
+    })
+}
+
+pub(crate) fn library(artifact: Artifact) -> Option<LibraryArtifact> {
+    let proc_macro = artifact.target.kind.contains(&TargetKind::ProcMacro);
+    if !proc_macro
+        && !artifact
+            .target
+            .kind
+            .iter()
+            .any(|k| matches!(k, TargetKind::Lib | TargetKind::RLib))
+    {
+        return None;
+    }
+    let metadata = if proc_macro {
+        None
+    } else {
+        artifact
+            .filenames
+            .iter()
+            .find(|p| has_extension(p.as_std_path(), &["rmeta"]))
+            .map(|p| p.clone().into_std_path_buf())
+    };
+    let linkable = if proc_macro {
+        artifact
+            .filenames
+            .iter()
+            .find(|p| has_extension(p.as_std_path(), &["dylib", "so", "dll"]))?
+            .clone()
+            .into_std_path_buf()
+    } else {
+        let reported = artifact
+            .filenames
+            .iter()
+            .find(|p| has_extension(p.as_std_path(), &["rlib"]))?;
+        metadata
+            .as_ref()
+            .map(|m| m.with_extension("rlib"))
+            .unwrap_or_else(|| reported.clone().into_std_path_buf())
+    };
+    Some(LibraryArtifact {
+        artifact,
+        linkable,
+        metadata,
     })
 }
 
@@ -103,6 +107,43 @@ pub(crate) fn search_dirs<'a>(
         .into_iter()
         .filter_map(|a| a.search_dir().map(Path::to_path_buf))
         .collect()
+}
+
+pub(crate) fn package_env(
+    name: &str,
+    v: &semver::Version,
+    m: &crate::manifest::workspace::PackageMetadata,
+    manifest: &Path,
+) -> BTreeMap<String, String> {
+    let opt = |o: &Option<String>| o.clone().unwrap_or_default();
+    let mut env = BTreeMap::new();
+    let mut set = |k: &str, val: String| {
+        env.insert(k.to_string(), val);
+    };
+    set("CARGO_PKG_NAME", name.into());
+    set("CARGO_PKG_VERSION", v.to_string());
+    set("CARGO_PKG_VERSION_MAJOR", v.major.to_string());
+    set("CARGO_PKG_VERSION_MINOR", v.minor.to_string());
+    set("CARGO_PKG_VERSION_PATCH", v.patch.to_string());
+    set("CARGO_PKG_VERSION_PRE", v.pre.to_string());
+    set("CARGO_PKG_AUTHORS", m.authors.join(":"));
+    set("CARGO_PKG_DESCRIPTION", opt(&m.description));
+    set("CARGO_PKG_HOMEPAGE", opt(&m.homepage));
+    set("CARGO_PKG_REPOSITORY", opt(&m.repository));
+    set("CARGO_PKG_LICENSE", opt(&m.license));
+    set("CARGO_PKG_LICENSE_FILE", opt(&m.license_file));
+    set("CARGO_PKG_README", opt(&m.readme));
+    set("CARGO_PKG_RUST_VERSION", opt(&m.rust_version));
+    set(
+        "CARGO_MANIFEST_DIR",
+        manifest
+            .parent()
+            .expect("manifest parent")
+            .display()
+            .to_string(),
+    );
+    set("CARGO_MANIFEST_PATH", manifest.display().to_string());
+    env
 }
 
 #[cfg(test)]

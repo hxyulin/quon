@@ -195,13 +195,7 @@ pub(crate) fn unit_metadata(
         .iter()
         .map(|d| match &d.target {
             DepTarget::Unit(u) => format!("unit:{}", dep_metadata(*u).hex()),
-            // Cargo's file name already carries its own metadata hash.
-            DepTarget::Prebuilt { path, .. } => format!(
-                "prebuilt:{}",
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            ),
+            DepTarget::Cargo { build, name } => format!("cargo:{build}:{name}"),
             DepTarget::Missing { package } => format!("missing:{package}"),
         })
         .collect();

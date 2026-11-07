@@ -12,9 +12,7 @@
 //! `u32` index into the backing `Vec`). The id is what
 //! `crate::unit::UnitOrigin::Vendor` carries; everything else lives behind it.
 //! Lookups from the consumer side go through `(target, cargo_target_name)`
-//! to a `VendorBuildId` — that's the same compound key shape as
-//! [`quon_model::ExternalArtifactKey`], so a future "what artifact does
-//! my consumer's `--extern foo` resolve to" lookup is a single map hit.
+//! to a `VendorBuildId`, so a consumer finds its dependency with one map lookup.
 //!
 //! # Why an `Err` on duplicate insert
 //!
@@ -218,7 +216,7 @@ mod tests {
     #[test]
     fn lookup_uses_cargo_target_name_not_raw_name() {
         // proc-macro2 (raw) → proc_macro2 (cargo target) — lookups use
-        // the underscored form to match `--extern` and `ExternalArtifactKey`.
+        // the underscored form to match `--extern` and vendor lookup.
         let mut ctx = VendorBuildContext::new();
         let id = ctx
             .add(build(

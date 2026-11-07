@@ -272,22 +272,22 @@ fn build_command(
                 builder.extern_crate(&dep.extern_name, path);
                 dep_outputs.push(path.to_path_buf());
             }
-            DepTarget::Prebuilt {
-                path,
-                search_dirs: dirs,
-            } => {
-                // Nightly cargo (1.101+) writes rlibs with only a
-                // metadata stub and the real metadata in a sibling
-                // `.rmeta`. rustc needs both under the same extern name,
-                // as cargo passes them.
+            DepTarget::Cargo { build, name } => {
+                let (path, libraries) = artifacts.cargo(*build, name).ok_or_else(|| {
+                    Error::Compile(format!(
+                        "{}: Cargo dependency {name} was not published",
+                        unit.name
+                    ))
+                })?;
                 let rmeta = path.with_extension("rmeta");
                 if path.extension().is_some_and(|e| e == "rlib") && rmeta.is_file() {
                     builder.extern_crate(&dep.extern_name, &rmeta);
                     dep_outputs.push(rmeta);
                 }
                 builder.extern_crate(&dep.extern_name, path);
-                dep_outputs.push(path.clone());
-                search_dirs.extend(dirs.iter().cloned());
+                dep_outputs.push(path.to_path_buf());
+                dep_outputs.extend(libraries.inputs.iter().cloned());
+                search_dirs.extend(libraries.search_dirs.iter().cloned());
             }
             DepTarget::Missing { package } => {
                 return Err(Error::Compile(format!(
@@ -489,6 +489,11 @@ pub(crate) fn closure_link_search(
         }
     };
     for dep in &units.get(id).deps {
+        if let DepTarget::Cargo { build, name } = &dep.target
+            && let Some((_, libraries)) = artifacts.cargo(*build, name)
+        {
+            add(&libraries.link_search);
+        }
         if let DepTarget::Unit(d) = dep.target
             && units.get(d).kind != CrateType::ProcMacro
         {
@@ -599,16 +604,17 @@ fn collect_dep_closure(
         for d in &dep.deps {
             match &d.target {
                 DepTarget::Unit(u) => stack.push(*u),
-                DepTarget::Prebuilt {
-                    path,
-                    search_dirs: more,
-                } => {
-                    outputs.push(path.clone());
-                    let rmeta = path.with_extension("rmeta");
-                    if rmeta.is_file() {
-                        outputs.push(rmeta);
-                    }
-                    dirs.extend(more.iter().cloned());
+                DepTarget::Cargo { build, name } => {
+                    let (path, libraries) =
+                        input.artifacts.cargo(*build, name).ok_or_else(|| {
+                            Error::Compile(format!(
+                                "{}: Cargo dependency {name} was not published",
+                                unit.name
+                            ))
+                        })?;
+                    outputs.push(path.to_path_buf());
+                    outputs.extend(libraries.inputs.iter().cloned());
+                    dirs.extend(libraries.search_dirs.iter().cloned());
                 }
                 DepTarget::Missing { .. } => {}
             }

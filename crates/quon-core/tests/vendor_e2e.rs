@@ -138,21 +138,11 @@ fn path_only_fixture_vendors_and_auto_registers() {
         .expect("vendor_sync again");
     assert_eq!(lock, lock2);
 
-    // Auto-register is a no-op for the artifact map when the only
-    // declared dep is path-sourced — v1's cargo-as-builder pipeline
-    // doesn't compile path deps (the manifest_gen step skips them, so
-    // cargo never produces an artifact). The consumer-side compile
-    // path will surface the gap with a clearer "no artifact for X"
-    // diagnostic if anyone actually tries to depend on this path dep
-    // at compile time.
     let mut model_for_reg = model.clone();
     vendor::auto_register_vendored_deps(&mut model_for_reg, &layout, &project)
         .expect("auto_register");
-    assert!(
-        model_for_reg.external_artifacts.is_empty(),
-        "path deps don't get artifact_path in v1: {:?}",
-        model_for_reg.external_artifacts,
-    );
+    assert_eq!(model_for_reg.cargo_builds.len(), 1);
+    assert!(model_for_reg.cargo_builds[0].external);
 }
 
 #[test]
@@ -266,35 +256,11 @@ fn full_fixture_vendors_bitflags_from_crates_io() {
     let report = vendor::vendor_check(&model, &layout, &project).expect("check");
     assert!(report.is_clean(), "{report:?}");
 
-    // auto-register populates the artifact map for crates.io-sourced
-    // deps; path deps are intentionally skipped because v1's
-    // cargo-as-builder pipeline doesn't compile path deps (no
-    // artifact). Mirrors the path-only test's expectations — the
-    // contract on `auto_register_vendored_deps` is to populate
-    // `external_artifacts`, not `model.crates`. `model.crates` is for
-    // user-declared project crates (with groups, paths, edition);
-    // vendored externals don't fit that shape.
     let mut model_for_reg = model.clone();
     vendor::auto_register_vendored_deps(&mut model_for_reg, &layout, &project)
         .expect("auto_register");
-    let bitflags_key = quon_model::ExternalArtifactKey {
-        target: TargetSpec::Host,
-        cargo_target_name: "bitflags".into(),
-    };
-    assert!(
-        model_for_reg.external_artifacts.contains_key(&bitflags_key),
-        "bitflags missing from artifact map: {:?}",
-        model_for_reg.external_artifacts,
-    );
-    let helper_key = quon_model::ExternalArtifactKey {
-        target: TargetSpec::Host,
-        cargo_target_name: "vendor_minimal_helper".into(),
-    };
-    assert!(
-        !model_for_reg.external_artifacts.contains_key(&helper_key),
-        "path dep should not have an artifact in v1: {:?}",
-        model_for_reg.external_artifacts,
-    );
+    assert_eq!(model_for_reg.cargo_builds.len(), 1);
+    assert!(model_for_reg.cargo_builds[0].external);
 }
 
 // ------------------------------------------------------------------

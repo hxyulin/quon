@@ -1,37 +1,19 @@
 //! Subprocess wrappers around the `cargo` binary.
 //!
-//! Two entry points:
-//!
-//! - [`run_cargo_vendor`] — populates `vendor/` from the scratch
-//!   workspace's declared deps. Runs `cargo vendor`. Inherits stdio so
-//!   the user sees live progress.
-//!
-//! - [`run_cargo_build_vendor`] — compiles the scratch vendor workspace
-//!   and captures the rlib / dylib paths that cargo produced. This is
-//!   the bridge between cargo's compile pipeline (which handles
-//!   build.rs, feature resolution, transitive deps, etc.) and quon's
-//!   compile pipeline (which `--extern`s those artifacts into the
-//!   user's crates). Captures stdout to parse `--message-format=json`;
-//!   stderr is inherited so cargo's human-readable diagnostics still
-//!   reach the user.
-//!
-//! Both resolve the cargo binary via `$CARGO` (matching cargo's own
-//! convention and what rustup sets on the outer cargo invocation),
-//! falling back to bare `cargo` on `$PATH`.
-//!
-//! On non-zero exit, returns an [`Error::Diagnostics`] with a note
-//! pointing at the binary we tried to run, so the user can tell
-//! whether it's a missing toolchain, a stale network, or a real dep
-//! error.
+//! Vendor fetches sources; metadata reads their graph. Compilation uses the
+//! same Cargo executor as package builds. Cargo vendor's source replacement
+//! configuration is captured so git dependencies also work on cold checkouts.
 
 use crate::error::{Diagnostic, Error, Result};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// What [`run_cargo_build_vendor`] learned from cargo's message stream.
+/// Test adapter over the shared typed Cargo message reader.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CargoBuildArtifacts {
+struct CargoBuildArtifacts {
     /// Primary artifact per cargo target name. See
     /// [`parse_cargo_build_artifacts`] for the selection rules.
     pub artifacts: BTreeMap<String, PathBuf>,
@@ -68,7 +50,7 @@ pub fn run_cargo_vendor(
     workspace_dir: &Path,
     vendor_target: &Path,
     flags: VendorFlags,
-) -> Result<()> {
+) -> Result<String> {
     let cargo = resolve_cargo();
 
     let mut cmd = Command::new(&cargo);
@@ -84,10 +66,10 @@ pub fn run_cargo_vendor(
     // Inherit stdio so cargo's "Downloading …" / "Vendoring …" progress
     // shows up live in the user's terminal.
     cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit());
 
-    let status = cmd.status().map_err(|e| {
+    let output = cmd.output().map_err(|e| {
         Error::Diagnostics(vec![
             Diagnostic::error(format!("failed to spawn `cargo vendor`: {e}")).with_note(format!(
                 "tried to invoke {} (set $CARGO to override)",
@@ -96,11 +78,11 @@ pub fn run_cargo_vendor(
         ])
     })?;
 
-    if !status.success() {
+    if !output.status.success() {
         return Err(Error::Diagnostics(vec![
             Diagnostic::error(format!(
                 "`cargo vendor` failed with exit code {:?}",
-                status.code()
+                output.status.code()
             ))
             .with_note(format!("scratch workspace: {}", workspace_dir.display()))
             .with_note(format!("target directory: {}", vendor_target.display()))
@@ -108,7 +90,7 @@ pub fn run_cargo_vendor(
         ]));
     }
 
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Resolve which `cargo` binary to invoke. Honors `$CARGO` first
@@ -122,100 +104,12 @@ pub(crate) fn resolve_cargo() -> PathBuf {
     PathBuf::from("cargo")
 }
 
-/// Run `cargo build --release` against the scratch vendor workspace
-/// and return the produced artifact paths, keyed by cargo's target
-/// name.
-///
-/// `workspace_dir` is the scratch dir written by
-/// [`super::manifest_gen::write_vendor_workspace`]. `target_dir` is
-/// where cargo's intermediate state lives (typically
-/// `<workspace_dir>/target` so `quon clean` can wipe it as one unit).
-/// `vendor_dir` is the populated `vendor/` from `cargo vendor`; we
-/// pass it to cargo via `--config` so the build resolves against the
-/// vendored sources rather than going to the network.
-///
-/// The keys in the returned map are cargo's `target.name` strings —
-/// hyphens in package names are converted to underscores by cargo
-/// (e.g. `proc-macro2` → `proc_macro2`). The caller is responsible
-/// for any normalisation it needs to match user-declared names.
-///
-/// Only artifacts of kind `lib` or `proc-macro` are returned. Bins,
-/// tests, examples, and the scratch workspace's own stub package are
-/// filtered out.
-pub fn run_cargo_build_vendor(
-    workspace_dir: &Path,
-    target_dir: &Path,
-    vendor_dir: &Path,
-    flags: VendorFlags,
-) -> Result<CargoBuildArtifacts> {
-    let cargo = resolve_cargo();
-
-    let mut cmd = Command::new(&cargo);
-    cmd.arg("build")
-        .arg("--release")
-        .arg("--manifest-path")
-        .arg(workspace_dir.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(target_dir)
-        .arg("--message-format=json-render-diagnostics")
-        // Force the build to resolve against the vendored sources.
-        // Passing this via `--config` (instead of writing a
-        // `.cargo/config.toml` next to the scratch) keeps the
-        // filesystem footprint to one tree under `build/`. Cargo
-        // expects valid TOML in the value position, hence the inline
-        // string-with-quotes shape.
-        .arg("--config")
-        .arg("source.crates-io.replace-with=\"vendored-sources\"")
-        .arg("--config")
-        .arg(format!(
-            "source.vendored-sources.directory={}",
-            toml_string_literal(&vendor_dir.to_string_lossy()),
-        ));
-
-    if flags.offline {
-        cmd.arg("--frozen").arg("--offline");
-    }
-
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit());
-
-    let output = cmd.output().map_err(|e| {
-        Error::Diagnostics(vec![
-            Diagnostic::error(format!("failed to spawn `cargo build`: {e}")).with_note(format!(
-                "tried to invoke {} (set $CARGO to override)",
-                cargo.display()
-            )),
-        ])
-    })?;
-
-    if !output.status.success() {
-        return Err(Error::Diagnostics(vec![
-            Diagnostic::error(format!(
-                "`cargo build` (vendor workspace) failed with exit code {:?}",
-                output.status.code()
-            ))
-            .with_note(format!("scratch workspace: {}", workspace_dir.display()))
-            .with_note(format!("target directory: {}", target_dir.display()))
-            .with_note("see cargo's output above for the real error"),
-        ]));
-    }
-
-    let stdout = std::str::from_utf8(&output.stdout).map_err(|e| {
-        Error::Diagnostics(vec![Diagnostic::error(format!(
-            "`cargo build` produced non-UTF-8 stdout: {e}"
-        ))])
-    })?;
-
-    Ok(parse_cargo_build_artifacts(stdout))
-}
-
 /// Parse the JSON-lines stdout of `cargo build --message-format=json`
 /// and extract the primary artifact path per `compiler-artifact`
 /// message of kind `lib` or `proc-macro`, plus the set of directories
 /// those units live in.
 ///
-/// Pure function — split out from [`run_cargo_build_vendor`] so unit
+/// Test adapter so unit
 /// tests can exercise the parsing logic against canned cargo output
 /// without spawning cargo.
 ///
@@ -243,7 +137,8 @@ pub fn run_cargo_build_vendor(
 /// and cargo's vocabulary may grow over time. The selection criteria
 /// are positive (we only keep things we recognise), so unknown
 /// reasons are inherently safe.
-pub fn parse_cargo_build_artifacts(stdout: &str) -> CargoBuildArtifacts {
+#[cfg(test)]
+fn parse_cargo_build_artifacts(stdout: &str) -> CargoBuildArtifacts {
     let libraries: Vec<_> = crate::cargo::libraries(stdout.as_bytes())
         .filter(|a| {
             !matches!(
@@ -282,9 +177,7 @@ pub fn parse_cargo_build_artifacts(stdout: &str) -> CargoBuildArtifacts {
 /// `~/.cargo/registry/src/...`, so the downstream rustc dispatch path
 /// would compile from the cargo cache instead of the vendored sources
 /// — silently breaking offline-build and reproducibility guarantees.
-/// Same `--config` shape as [`run_cargo_build_vendor`] uses for the
-/// host pipeline; we keep both invocations consistent rather than
-/// writing a `.cargo/config.toml` next to the scratch.
+/// Cross workspaces use this crates.io source replacement configuration.
 ///
 /// Returns the JSON string for downstream parsing by
 /// the shared package loader. Splitting subprocess
