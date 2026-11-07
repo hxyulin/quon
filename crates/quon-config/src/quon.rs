@@ -153,6 +153,16 @@ pub struct CargoWorkspace {
 }
 
 impl CargoWorkspace {
+    /// Generate resolved constants and expose their file as `QUON_CONFIG_RS`.
+    /// A workspace library can use `include!(env!("QUON_CONFIG_RS"));` after
+    /// its own `#![no_std]` attribute, then be an ordinary Cargo dependency.
+    /// Cargo tracks both the environment value and the included source.
+    /// This also works when the workspace needs Quon's direct compiler.
+    pub fn config_source(&mut self) -> &mut Self {
+        self.raw.config_source = true;
+        self
+    }
+
     /// The workspace's members, sorted by name, so `quon.rs` can
     /// declare an item per package instead of listing them:
     ///
@@ -291,6 +301,7 @@ impl Quon {
         self.workspace.insert(CargoWorkspace {
             raw: RawCargoWorkspace {
                 dir,
+                config_source: false,
                 vendored: None,
             },
             connected: self.connected,

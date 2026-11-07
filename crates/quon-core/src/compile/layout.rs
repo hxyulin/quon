@@ -283,6 +283,13 @@ impl BuildLayout {
             .join(format!("{}_config", self.project_name))
     }
 
+    /// Immutable constants source for an `include!` in a Cargo dependency.
+    pub fn config_source(&self, hash: &str) -> PathBuf {
+        self.generated_config_crate_dir()
+            .join("source")
+            .join(format!("{hash}.rs"))
+    }
+
     /// Cache file for the probed [`super::RustcInfo`]
     /// (`<root>/.rustc-info.json`).
     pub fn rustc_info_cache(&self) -> PathBuf {

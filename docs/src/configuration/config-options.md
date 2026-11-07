@@ -103,6 +103,40 @@ A crate declared with `Crate` links the config crate whenever it links
 the sysroot. A `Package` links it only with `.link_config()`, so its
 workspace dependencies don't.
 
+### A Cargo configuration dependency
+
+To let Cargo build the configuration dependency, enable source generation:
+
+```rust,ignore
+q.cargo_workspace(".").config_source();
+```
+
+Add a library package to the workspace and make it a dependency of each
+package that reads configuration. Its `src/lib.rs` can be:
+
+```rust,ignore
+#![no_std]
+include!(env!("QUON_CONFIG_RS"));
+```
+
+Quon writes the resolved constants before compilation and sets
+`QUON_CONFIG_RS` to that file's absolute path. The generated file contains
+constant declarations, so the library owns its crate attributes. Cargo
+tracks the `env!` value and the included file. Configuration changes rebuild
+the dependency and its consumers. Equal configurations share a source file;
+different configurations use different paths and cannot overwrite one another.
+Quon checks the file's contents before every use and restores deleted or
+modified generated sources.
+
+This works with Cargo and direct compilation, and `quon configure` supplies
+the same file to rust-analyzer. A direct Cargo invocation outside Quon needs
+`QUON_CONFIG_RS` set to a resolved constants file when it builds that library.
+Use target-specific dependencies or conditional compilation if the library
+is needed only in firmware.
+
+Keep `.link_config()` for dependencies Quon injects without a Cargo manifest.
+It continues to select the direct backend.
+
 ## Kconfig files
 
 For projects with many configuration options, the `quon-kconfig` plugin

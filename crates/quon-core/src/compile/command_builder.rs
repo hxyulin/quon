@@ -164,6 +164,12 @@ fn build_command(
     for (k, v) in &model.env {
         builder.env(k.as_str(), v.as_str());
     }
+    if model.config_source {
+        builder.env(
+            "QUON_CONFIG_RS",
+            crate::generated::config_crate::source_file(ctx, resolved)?,
+        );
+    }
 
     builder.input(&unit.src);
     builder

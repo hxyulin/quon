@@ -188,6 +188,9 @@ pub struct RawCargoWorkspace {
     /// Directory holding the workspace `Cargo.toml`, relative to the
     /// project root.
     pub dir: String,
+    /// Expose resolved constants through `QUON_CONFIG_RS` for `include!`.
+    #[serde(default)]
+    pub config_source: bool,
     /// `.vendored(dir)`: read registry sources from this directory,
     /// relative to the project root, instead of Cargo's registry cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]

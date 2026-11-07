@@ -63,6 +63,12 @@ pub(crate) fn command(
         .arg("--no-default-features")
         .envs(&model.env)
         .env("RUSTC", &ctx.rustc_info.rustc_path);
+    if model.config_source {
+        cmd.env(
+            "QUON_CONFIG_RS",
+            crate::generated::config_crate::source_file(ctx, resolved)?,
+        );
+    }
     if build.external {
         cmd.arg("--frozen").arg("--offline");
     }
@@ -190,15 +196,32 @@ pub(crate) fn execute(
         None
     };
     let with_flags = build.outputs.iter().any(|o| !o.rustc_flags.is_empty());
+    let active: std::collections::BTreeSet<_> = units
+        .iter()
+        .filter(|(u, _)| output_build(model, units, *u) == Some(index))
+        .map(|(_, u)| u.name.as_str())
+        .collect();
     let invocations: Vec<Option<&CargoBuildOutput>> = if with_flags {
         build
             .outputs
             .iter()
-            .filter(|o| !matches!(o.selector, CargoTarget::Test(_)))
+            .filter(|o| active.contains(o.name.as_str()))
             .map(Some)
             .collect()
     } else {
-        vec![None]
+        std::iter::once(None)
+            .chain(
+                build
+                    .outputs
+                    .iter()
+                    .filter(|o| {
+                        !build.host_tests
+                            && active.contains(o.name.as_str())
+                            && matches!(o.selector, CargoTarget::Test(_))
+                    })
+                    .map(Some),
+            )
+            .collect()
     };
     let mut artifacts = Vec::new();
     let mut messages = Vec::new();
@@ -310,8 +333,14 @@ pub(crate) fn execute(
                     build.name, u.name, output.source
                 ))
             })?;
+        // A later bin/test invocation may report a library fresh after an
+        // earlier invocation built it. Count work across the whole Cargo job.
+        let fresh = artifacts
+            .iter()
+            .filter(|a| matches_output(a, output))
+            .all(|a| a.fresh);
         if ctx.driver() != DriverKind::Rustc {
-            published.insert(u.name.clone(), (None, artifact.fresh));
+            published.insert(u.name.clone(), (None, fresh));
             continue;
         }
         let source = artifact_file(artifact, u.kind).ok_or_else(|| {
@@ -351,7 +380,7 @@ pub(crate) fn execute(
                 crate::files::Durability::Cache,
             )?;
         }
-        published.insert(u.name.clone(), (Some(paths.output_path), artifact.fresh));
+        published.insert(u.name.clone(), (Some(paths.output_path), fresh));
     }
     let mut library_inputs = crate::compile::extern_map::CargoLibraries::default();
     if let Some(metadata) = external {

@@ -1225,6 +1225,16 @@ fn assign_metadata(
     resolved: &ResolvedConfig,
     config: &BTreeMap<Handle<TargetDef>, Metadata>,
 ) -> Result<()> {
+    // Entries can resolve different constants under the same profile. Their
+    // published outputs must coexist, even when Cargo shares its internal
+    // cache. Direct units need the same separation before dependents run.
+    let config_source = model
+        .config_source
+        .then(|| {
+            crate::generated::config_crate::render_source(resolved)
+                .map(|s| blake3::hash(s.as_bytes()).to_hex().to_string())
+        })
+        .transpose()?;
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         New,
@@ -1278,6 +1288,10 @@ fn assign_metadata(
             stack.pop();
             let unit = &units[u];
             let mut platform = metadata::platform_identity(unit.platform, model, resolved)?;
+            if let Some(source) = &config_source {
+                platform.push_str("\0config-source\0");
+                platform.push_str(source);
+            }
             // The host tests resolve their own copy of each host package,
             // and the scheduler builds both copies in one pass. When the
             // copies' features and deps match, nothing else in the hash

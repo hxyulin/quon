@@ -99,6 +99,11 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
                 features: features.clone(),
             });
             let active = active_features(pkg, &features);
+            let tests = if domain == "host" {
+                BTreeSet::new()
+            } else {
+                runner_tests(pkg)?
+            };
             let has_same_bin = pkg
                 .targets
                 .iter()
@@ -134,9 +139,18 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
                             CrateType::Bin
                         },
                     )
+                } else if target.is_test() && target.test && tests.contains(&target.name) {
+                    let name = if pkg
+                        .targets
+                        .iter()
+                        .any(|t| !t.is_test() && t.name == target.name)
+                    {
+                        format!("{}@test", target.name)
+                    } else {
+                        target.name.clone()
+                    };
+                    (name, CargoTarget::Test(target.name.clone()), CrateType::Bin)
                 } else {
-                    // Cross integration tests need Quon's boot-test selection and
-                    // per-test flags. Domains containing them stay direct below.
                     continue;
                 };
                 let mut flags = root.rustc_flags.clone();
@@ -148,7 +162,9 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
                         check_cfg(cfg),
                     ]);
                 }
-                if let Some(script) = &root.linker_script {
+                if kind.is_executable()
+                    && let Some(script) = &root.linker_script
+                {
                     let path = project.join(script);
                     let contents = std::fs::read(&path).map_err(|e| Error::Io {
                         path: path.clone(),
@@ -176,6 +192,11 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
                 let mut output =
                     placeholder(pkg, target, name, &domain, &root.group, index, project);
                 output.crate_type = kind;
+                if target.is_test() {
+                    let cargo = output.cargo.as_mut().expect("placeholder");
+                    cargo.is_test = true;
+                    cargo.test_only = true;
+                }
                 outputs.push(output);
             }
             replaced.insert(root.name.clone());
@@ -429,10 +450,28 @@ fn direct_reason(
             metadata,
             &root.manifest.as_ref().expect("manifest root").package,
         )?;
+        let tests = runner_tests(pkg)?;
         let why = if pkg.targets.iter().any(|t| t.is_proc_macro()) {
             Some("a host proc-macro root")
-        } else if needs_quon_tests(pkg, domain)? {
+        } else if domain == "host" && !tests.is_empty() {
             Some("Quon integration tests")
+        } else if domain != "host"
+            && pkg.targets.iter().any(|t| t.is_test())
+            && (!root.rustc_flags.is_empty()
+                || !root.cfg_flags.is_empty()
+                || root.linker_script.is_some())
+        {
+            // Cargo builds implicit package binaries for integration tests.
+            // Final rustc arguments cannot reach those binaries. Use target
+            // flags and Cargo build-script link arguments, or stay direct.
+            Some("integration tests whose implicit binaries need per-package flags")
+        } else if domain != "host"
+            && pkg
+                .targets
+                .iter()
+                .any(|t| t.is_test() && t.test && !tests.contains(&t.name))
+        {
+            Some("libtest integration tests on a cross target")
         } else if pkg.targets.iter().any(|t| t.is_dylib() || t.is_cdylib()) {
             Some("a library crate type outside Quon's artifact model")
         } else if roots.len() > 1 && pkg.targets.iter().any(|t| !t.required_features.is_empty()) {
@@ -441,9 +480,7 @@ fn direct_reason(
         {
             Some("a raw binary without a bin target")
         } else if pkg.targets.iter().any(is_library)
-            && (!root.rustc_flags.is_empty()
-                || !root.cfg_flags.is_empty()
-                || root.linker_script.is_some())
+            && (!root.rustc_flags.is_empty() || !root.cfg_flags.is_empty())
         {
             Some("per-package flags must also apply when the library is a dependency")
         } else if root
@@ -465,12 +502,9 @@ fn direct_reason(
     Ok(None)
 }
 
-fn needs_quon_tests(pkg: &Package, domain: &str) -> Result<bool> {
+fn runner_tests(pkg: &Package) -> Result<BTreeSet<String>> {
     if !pkg.targets.iter().any(|t| t.is_test()) {
-        return Ok(false);
-    }
-    if domain != "host" {
-        return Ok(true);
+        return Ok(BTreeSet::new());
     }
     // Metadata identifies targets but omits their harness setting. Host
     // harness=false tests use Quon's runner path; ordinary host integration
@@ -485,11 +519,15 @@ fn needs_quon_tests(pkg: &Package, domain: &str) -> Result<bool> {
     Ok(manifest
         .get("test")
         .and_then(toml::Value::as_array)
-        .is_some_and(|targets| {
-            targets
-                .iter()
-                .any(|t| t.get("harness").and_then(toml::Value::as_bool) == Some(false))
-        }))
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("harness").and_then(toml::Value::as_bool) == Some(false))
+        .filter_map(|t| {
+            t.get("name")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect())
 }
 
 fn features(pkg: &Package, selected: &[String], default: bool) -> Vec<String> {

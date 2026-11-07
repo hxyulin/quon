@@ -12,6 +12,9 @@ pub(crate) fn default_true() -> bool {
 /// The complete build model produced by evaluating `quon.rs`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BuildModel {
+    /// Generate the constants file exposed to compilers as `QUON_CONFIG_RS`.
+    #[serde(default)]
+    pub config_source: bool,
     /// Workspace whose root manifest supplies profile defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_workspace: Option<PathBuf>,

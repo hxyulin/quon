@@ -115,6 +115,12 @@ A change to the identity writes a new file next to the old one, so
 switching between two config presets rebuilds nothing after the first
 build of each.
 
+With `.config_source()`, the resolved constants also distinguish Quon's
+published artifacts, including builds with different overrides under the
+same profile. Cargo retains its own cache for the domain and tracks the
+included source and environment value. Switching configurations can reuse
+Cargo's dependencies while preserving each configuration's published files.
+
 Key layout decisions:
 
 - The **sysroot** is shared across profiles and drivers (build, check,

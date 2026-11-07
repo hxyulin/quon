@@ -135,7 +135,10 @@ pub(crate) fn render_source(resolved: &ResolvedConfig) -> Result<String> {
 #![no_std]
 #![allow(dead_code)]
 ";
+    Ok(format!("{HEADER}{}", render_constants(resolved)?))
+}
 
+fn render_constants(resolved: &ResolvedConfig) -> Result<String> {
     // Check for identifier collisions before generating any output. Using a
     // BTreeMap means we detect the *first* collision deterministically.
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
@@ -163,12 +166,33 @@ pub(crate) fn render_source(resolved: &ResolvedConfig) -> Result<String> {
         }
     }
 
-    let mut out = HEADER.to_string();
+    let mut out = String::new();
     for line in &lines {
         out.push_str(line);
         out.push('\n');
     }
     Ok(out)
+}
+
+/// Content-addressed sources are shared only when their constants match.
+/// Check the bytes on every use, so a deleted or edited generated file is
+/// restored before either backend considers its compiler fingerprints.
+pub(crate) fn source_file(ctx: &CompileCtx, resolved: &ResolvedConfig) -> Result<PathBuf> {
+    let source = render_constants(resolved)?;
+    let path = ctx
+        .layout
+        .config_source(blake3::hash(source.as_bytes()).to_hex().as_str());
+    match fs::read(&path) {
+        Ok(bytes) if bytes == source.as_bytes() => {}
+        Ok(_) => {
+            crate::files::write_atomic(&path, source.as_bytes(), crate::files::Durability::Cache)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            crate::files::write_atomic(&path, source.as_bytes(), crate::files::Durability::Cache)?
+        }
+        Err(source) => return Err(Error::Io { path, source }),
+    }
+    fs::canonicalize(&path).map_err(|source| Error::Io { path, source })
 }
 
 // ---------------------------------------------------------------------------

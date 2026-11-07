@@ -320,6 +320,10 @@ fn finalize(
         .as_ref()
         .map(|ws| project_root.join(&ws.dir));
     let manifest_inputs = raw.clone();
+    let config_source = raw
+        .cargo_workspace
+        .as_ref()
+        .is_some_and(|ws| ws.config_source);
     crate::cargo_backend::plan(&mut raw, project_root)?;
     let uses_cargo = !raw.cargo_builds.is_empty();
     let warnings = crate::manifest::lower::expand_loaded(
@@ -335,6 +339,7 @@ fn finalize(
 
     let (mut model, intern_diags) = quon_model::intern(raw);
     model.profile_workspace = profile_workspace;
+    model.config_source = config_source;
     if uses_cargo {
         model.manifest_inputs = Some(Box::new(manifest_inputs));
     }

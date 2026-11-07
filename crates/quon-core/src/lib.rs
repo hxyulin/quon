@@ -611,6 +611,25 @@ pub fn configure(
         opt_lib_rs.as_deref(),
     );
 
+    if model.config_source {
+        let path = generated::config_crate::source_file(ctx, resolved)?;
+        for entry in json["crates"].as_array_mut().into_iter().flatten() {
+            if let Some(env) = entry["env"].as_object_mut() {
+                env.insert(
+                    "QUON_CONFIG_RS".into(),
+                    serde_json::Value::String(path.to_string_lossy().into_owned()),
+                );
+            }
+            if let Some(dirs) = entry["source"]["include_dirs"].as_array_mut() {
+                dirs.push(serde_json::Value::String(
+                    path.parent()
+                        .expect("generated source parent")
+                        .to_string_lossy()
+                        .into_owned(),
+                ));
+            }
+        }
+    }
     cargo_backend::annotate_analysis(ctx, cargo_model, &mut json)?;
     let default_path;
     let output_path = match output {

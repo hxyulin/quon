@@ -142,6 +142,13 @@ its normal dependencies and its dev-dependencies, and takes the
 package's linker script, rustc flags and config crate. Quon also passes
 `--cfg test`, as Cargo does.
 
+Compatible test images compile through Cargo and use Quon's runner. Cargo
+also builds the package's binaries while compiling integration tests. Put
+domain-wide flags on the `Target`; use Cargo build-script link arguments
+for a linker script that those binaries and test images share. Quon keeps
+the direct backend when per-package flags cannot cover Cargo's implicit
+compilations. It does not build integration images during a normal build.
+
 ### Dev-dependencies
 
 A test can use the package's `[dev-dependencies]`, including

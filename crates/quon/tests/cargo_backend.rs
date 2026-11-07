@@ -73,6 +73,248 @@ pub fn config(q: &mut Quon) -> Result<()> {
 
 #[test]
 #[ignore]
+fn configuration_source_is_tracked_by_cargo_and_direct_builds() {
+    let root = project();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers=['app','helper','settings']\nresolver='2'\n",
+    );
+    write(
+        root.path(),
+        "settings/Cargo.toml",
+        "[package]\nname='settings'\nversion='0.1.0'\nedition='2024'\n",
+    );
+    write(
+        root.path(),
+        "settings/src/lib.rs",
+        "#![no_std]\ninclude!(env!(\"QUON_CONFIG_RS\"));\n",
+    );
+    write(
+        root.path(),
+        "app/Cargo.toml",
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nsettings={path='../settings'}\n",
+    );
+    write(
+        root.path(),
+        "app/src/lib.rs",
+        "pub fn enabled() -> bool { settings::ENABLED }\n",
+    );
+    write(
+        root.path(),
+        "app/src/main.rs",
+        "fn main() { println!(\"{}\", app::enabled()); }\n",
+    );
+    let config = r#"
+use quon_config::prelude::*;
+pub fn config(q: &mut Quon) -> Result<()> {
+    q.project("config-source", "0.1.0");
+    q.cargo_workspace(".").config_source();
+    let enabled = q.add(opt::bool("ENABLED"));
+    let preset = q.add(Preset::new("enabled").set(&enabled, true));
+    let dev = q.profile("dev");
+    q.add(Profile::new("enabled").inherits(&dev).preset(&preset));
+    let app = q.add(Package::new("app"));
+    q.run(&app);
+    Ok(())
+}
+"#;
+    write(root.path(), "quon.rs", config);
+    let binary = || {
+        let model = quon_core::load_build_model(root.path()).unwrap();
+        let resolved = quon_core::resolve_config(&model, "dev", None, root.path(), None).unwrap();
+        let ctx = quon_core::CompileCtx::new(
+            quon_core::BuildLayout::new(root.path().join("build"), "config-source"),
+            std::sync::Arc::new(quon_core::RustcInfo::probe().unwrap()),
+        );
+        quon_core::crate_outputs(&ctx, &model, &resolved).unwrap()
+            [&model.crates.lookup("app").unwrap()]
+            .clone()
+    };
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "false", "{stderr}");
+    let cargo_false = binary();
+    let sources = root
+        .path()
+        .join("build/generated/config-source_config/source");
+    let source = fs::read_dir(&sources)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            fs::read_to_string(p)
+                .unwrap()
+                .contains("ENABLED: bool = false")
+        })
+        .unwrap();
+    fs::write(&source, "compile_error!(\"corrupted generated source\");").unwrap();
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "false", "{stderr}");
+    fs::remove_file(source).unwrap();
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "false", "{stderr}");
+    assert!(stderr.contains("Cargo host"), "{stderr}");
+    run(root.path(), &["configure"]);
+    let analysis: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.path().join("rust-project.json")).unwrap()).unwrap();
+    let settings = analysis["crates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["root_module"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("settings/src/lib.rs"))
+        })
+        .unwrap();
+    let source = Path::new(settings["env"]["QUON_CONFIG_RS"].as_str().unwrap());
+    assert!(
+        fs::read_to_string(source)
+            .unwrap()
+            .contains("ENABLED: bool = false")
+    );
+    let (_, unchanged) = run(root.path(), &["build"]);
+    assert_eq!(support::summary(&unchanged).0, 0, "{unchanged}");
+    let (stdout, stderr) = run(root.path(), &["run", "-p", "enabled"]);
+    assert_eq!(stdout.trim(), "true", "{stderr}");
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "false", "{stderr}");
+    let override_file = root.path().join("enabled.config");
+    fs::write(&override_file, "ENABLED = true\n").unwrap();
+    let (stdout, stderr) = run(root.path(), &["run", "-C", override_file.to_str().unwrap()]);
+    assert_eq!(stdout.trim(), "true", "{stderr}");
+    let previous = std::process::Command::new(cargo_false).output().unwrap();
+    assert!(previous.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&previous.stdout).trim(),
+        "false",
+        "configurations of the same profile must keep separate published outputs"
+    );
+    // A library-specific flag retains the direct backend, including the
+    // same Cargo dependency on the generated configuration source.
+    write(
+        root.path(),
+        "quon.rs",
+        &config.replace(
+            "Package::new(\"app\")",
+            "Package::new(\"app\").cfg(\"direct\")",
+        ),
+    );
+    let (stdout, stderr) = run(root.path(), &["run"]);
+    assert_eq!(stdout.trim(), "false", "{stderr}");
+    let direct_false = binary();
+    let (stdout, stderr) = run(root.path(), &["run", "-p", "enabled"]);
+    assert_eq!(stdout.trim(), "true", "{stderr}");
+    run(root.path(), &["run", "-C", override_file.to_str().unwrap()]);
+    let previous = std::process::Command::new(direct_false).output().unwrap();
+    assert!(previous.status.success());
+    assert_eq!(String::from_utf8_lossy(&previous.stdout).trim(), "false");
+}
+
+#[test]
+#[ignore]
+fn cargo_compiles_runner_integration_images_only_when_requested() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers=['kernel']\nresolver='2'\n",
+    );
+    write(
+        root.path(),
+        "kernel/Cargo.toml",
+        "[package]\nname='kernel'\nversion='0.1.0'\nedition='2024'\n[lib]\ntest=false\ndoctest=false\n[[bin]]\nname='kernel'\npath='src/main.rs'\ntest=false\n[[test]]\nname='heap'\nharness=false\n",
+    );
+    write(
+        root.path(),
+        "kernel/src/lib.rs",
+        "#![no_std]\npub fn value() -> u32 { 42 }\n",
+    );
+    let image = r#"#![no_std]
+#![no_main]
+#[unsafe(no_mangle)] pub extern "C" fn _start() -> ! {
+    core::hint::black_box(kernel::value());
+    loop { core::hint::spin_loop(); }
+}
+#[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop { core::hint::spin_loop(); } }
+"#;
+    write(root.path(), "kernel/src/main.rs", image);
+    write(
+        root.path(),
+        "kernel/tests/heap.rs",
+        "compile_error!(\"test image must not build normally\");",
+    );
+    let script = "ENTRY(_start)\nSECTIONS { . = 0x100000; .text : { *(.text .text.*) } .rodata : { *(.rodata .rodata.*) } .data : { *(.data .data.*) } .bss : { *(.bss .bss.*) } }\n";
+    write(root.path(), "kernel.ld", script);
+    write(
+        root.path(),
+        "kernel/build.rs",
+        r#"fn main() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernel.ld");
+    println!("cargo::rerun-if-changed={}", script.display());
+    println!("cargo::rustc-link-arg-bin=kernel=-T{}", script.display());
+    println!("cargo::rustc-link-arg-tests=-T{}", script.display());
+}"#,
+    );
+    write(
+        root.path(),
+        "quon.rs",
+        r#"
+use quon_config::prelude::*;
+pub fn config(q: &mut Quon) -> Result<()> {
+    q.project("cargo-images", "0.1.0");
+    q.cargo_workspace(".");
+    let target = Target::builtin("x86_64-unknown-none").named("kernel").rustc_flag("-Crelocation-model=static");
+    q.default_target(&target);
+    let kernel = q.add(Package::new("kernel"));
+    let runner = q.add(Command::new(["true"]));
+    q.run(&kernel).runner(&runner);
+    Ok(())
+}
+"#,
+    );
+    let model = quon_core::load_build_model(root.path()).unwrap();
+    assert_eq!(model.cargo_builds.len(), 1, "{:?}", model.direct_builds);
+    assert!(model.cargo_builds[0].outputs.iter().any(
+        |o| matches!(&o.selector, quon_core::model::CargoTarget::Test(name) if name == "heap")
+    ));
+    run(root.path(), &["build"]);
+    let failed = support::quon(root.path())
+        .args(["test", "--integration"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success(), "the test image must be compiled");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("test image must not build normally"));
+    write(
+        root.path(),
+        "kernel/tests/heap.rs",
+        &format!("{image}\n#[cfg(not(test))] compile_error!(\"test cfg is missing\");\n"),
+    );
+    let (_, stderr) = run(root.path(), &["test", "--integration"]);
+    assert!(stderr.contains("integration 1 of 1"), "{stderr}");
+    run(root.path(), &["check"]);
+    run(root.path(), &["clippy", "--", "-D", "warnings"]);
+    // Quon-only link arguments cannot reach Cargo's implicit kernel bin.
+    let config = fs::read_to_string(root.path().join("quon.rs")).unwrap();
+    write(
+        root.path(),
+        "quon.rs",
+        &config.replace(
+            "Package::new(\"kernel\")",
+            "Package::new(\"kernel\").linker_script(\"kernel.ld\")",
+        ),
+    );
+    let direct = quon_core::load_build_model(root.path()).unwrap();
+    assert!(direct.cargo_builds.is_empty(), "{:?}", direct.direct_builds);
+    assert!(
+        direct
+            .direct_builds
+            .values()
+            .any(|r| r.contains("implicit binaries"))
+    );
+}
+
+#[test]
+#[ignore]
 fn disabled_doctests_preserve_the_host_feature_domain() {
     let root = project();
     write(
