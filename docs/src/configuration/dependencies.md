@@ -144,12 +144,19 @@ Packages declared with `q.cargo_workspace(dir)` and `Package::new(name)`
 take their dependencies from their `Cargo.toml`. Registry dependencies
 use the versions in the workspace's `Cargo.lock`, which Cargo writes.
 
-By default, Quon reads their sources from Cargo's registry cache. When
+Compatible package domains delegate the whole dependency closure to
+Cargo. Cargo honors workspace configuration, build scripts and source
+replacements. Quon uses `--locked` when a lockfile exists. Cargo creates
+a lockfile when one is missing. See
+[Backend selection](../build-system/how-it-works.md#backend-selection).
+
+The rest of this section describes direct compilation. Quon reads these
+packages' sources from Cargo's registry cache. When
 `Cargo.lock` changes, Quon runs `cargo fetch --locked` and then `cargo
 metadata --locked --offline` to learn where each package lives. It caches
 the result in `build/cargo-sources.json`. A build with an unchanged
 `Cargo.lock` and `CARGO_HOME` needs no Cargo command for source lookup.
-Quon never edits `Cargo.lock`.
+Direct compilation never edits `Cargo.lock`.
 
 To build offline or from an archived tree, vendor the sources:
 

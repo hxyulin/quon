@@ -1,92 +1,86 @@
-# How Quon Builds Your Code
+# How Quon builds your code
 
-Quon's build pipeline has six stages. Understanding this pipeline gives you
-a mental model for how configuration turns into bootable artifacts, and why
-certain things (like sysroot compilation) only happen on the first build.
+Quon schedules Rust compilation together with generated configuration,
+build steps, images and runners. It uses Cargo for compatible package
+builds and drives rustc directly where the configuration requires it.
 
-## The pipeline
+## Evaluate and select
 
-### 1. Evaluate
+Quon compiles and runs `quon.rs`, selects the requested run entry, and
+reads the workspace's manifests. It selects a compiler backend before
+expanding package dependencies.
 
-Quon parses and executes your `quon.rs` script. The script declares
-the project, its packages and crates with their targets, profiles,
-runners, ESPs, images and build steps. The result is a **BuildModel** -- a structured, in-memory
-representation of everything the build needs to know.
+A Cargo build owns a complete package dependency closure. Quon records
+its declared outputs without expanding its dependencies into compilation
+units. Cargo resolves features, compiles proc macros, runs build scripts
+and checks freshness.
 
-### 2. Resolve
+A direct build expands packages through Quon's manifest loader and
+feature resolver, then builds one compilation unit at a time. Explicit
+`Crate` declarations always use this path.
 
-The BuildModel is resolved for the chosen profile. This step flattens
-profile inheritance chains, applies config overrides, resolves option
-dependencies, and produces a **ResolvedConfig** -- a single, flat
-configuration with no ambiguity about what flags, features, or options
-apply.
+## Backend selection
 
-### 3. Sysroot
+Compatible `Package` declarations use Cargo automatically. Each Quon
+target and selected run entry retains its own feature selection. Named
+targets with the same triple but different CPU flags stay separate.
+Host tests resolve separately from firmware. Each
+`package_with_features` host-test selection gets its own Cargo build.
 
-Custom targets and targets declared with `.build_std()` need `core`,
-`alloc`, and `compiler_builtins` compiled from source. Other builtin
-targets use the toolchain's prebuilt ones. Quon checks whether a cached
-sysroot exists and is still fresh. If the sysroot is missing or stale, Quon
-compiles it before anything else. See [Custom Sysroots](./sysroots.md)
-for details.
+A package domain stays direct when it needs:
 
-### 4. DAG construction
+- A custom sysroot, including `.build_std()`.
+- An injected configuration dependency through `.link_config()`.
+- Per-package library flags that must also apply when another package
+  builds that library as a dependency.
+- Compiler inputs supplied through `artifact_env` or `artifact_deps`,
+  per-group flags, or a configuration-gated package.
+- Quon integration tests, or target selections that cannot be expressed
+  without changing their feature behavior.
+- Editable sources from `.vendored(...)`. Cargo validates those files
+  against archive checksums; Quon's vendor mode permits local edits.
 
-Quon walks the resolved crates and their dependencies to build a
-**directed acyclic graph** (DAG) of compilation tasks. The DAG contains
-several node types:
+The current implementation also keeps proc-macro roots and several
+package roots with different final-target flags direct. Proc macros
+inside a Cargo dependency closure are built by Cargo normally.
 
-- **Crate nodes** -- your source crates, compiled with per-crate flags
-- **Sysroot nodes** -- the sysroot compilation tasks
-- **ConfigCrate nodes** -- an auto-generated crate that exposes build
-  configuration to your code
-- **Build step nodes** -- host tools that write one file each (see [Build steps](./build-steps.md))
-- **ESP nodes** -- EFI System Partition assembly tasks
-- **Image nodes** -- disk image creation tasks
+`quon -v build` reports direct-backend reasons and Cargo invocations.
+A Cargo error fails the build. Quon does not retry with another backend.
 
-Edges in the DAG encode "must be built before" relationships. A crate that
-depends on another crate cannot start compiling until its dependency
-finishes.
+## Resolve and schedule
 
-### 5. Schedule
+Quon flattens profiles and resolves configuration options before building
+the dependency graph. Nodes represent Cargo builds, direct compilation,
+sysroots, generated configuration, build steps, ESPs and images. An output
+must finish before a step or image that consumes it can start.
 
-The DAG is handed to a parallel worker pool. The pool size is configurable
-with the `-j` flag (e.g., `quon build -j4`). The scheduler picks nodes
-whose dependencies are all satisfied, dispatches them to workers, and
-continues until the graph is fully executed or an error occurs.
+Direct compilation uses Quon's worker pool. A Cargo job reserves the pool
+and receives the full `-j` budget for its own compiler scheduler. This
+keeps the two schedulers from oversubscribing the machine. Separate Cargo
+domains run in sequence; Cargo compiles within each domain in parallel.
 
-### 6. Per-crate compilation
+## Compile and publish
 
-For each crate node the scheduler dispatches, Quon:
+Cargo runs from the workspace root, preserving its configuration and
+source replacements. Quon translates the active profile and target flags.
+Final-target flags use `cargo rustc`, which leaves dependency compiler
+invocations alone. For Clippy with final-target flags, Cargo invokes the
+Clippy compiler directly through its `RUSTC` setting, keeping those flags
+away from host build scripts.
 
-1. **Checks the build cache.** If the crate's sources, flags, and
-   dependencies have not changed, the cached artifact is reused. See
-   [Build Cache](./build-cache.md).
-2. **Assembles rustc flags.** Each crate gets its own set of flags:
-   edition, optimization level, `--cfg` flags, feature flags, extern
-   paths, linker script, sysroot path, and more.
-3. **Invokes rustc directly.** Quon calls `rustc` as a subprocess --
-   there is no Cargo involved.
-4. **Parses the depfile.** Rustc emits a `.d` dependency file listing
-   every source file the crate touched. Quon records these for future
-   cache invalidation.
-5. **Records the result.** On success, the crate's fingerprint record
-   (inputs, command hash, outputs, warnings) is written to
-   `build/.fingerprint/`.
+Cargo uses `build/cargo/` for its internal outputs. Quon reads Cargo's
+artifact messages and copies successful declared outputs to its predictable
+artifact paths. `Project::artifact()`, build steps, images and runners use
+those paths. Missing or modified copies are restored even when Cargo
+reports the original artifact as fresh.
 
-## Key difference from Cargo
+Cargo checks freshness on every invocation. Quon adds no source cache in
+front of it. The content of a declared linker script becomes part of the
+final compiler invocation's fingerprint, so editing it relinks the output.
+Changes to `q.env` also reach Cargo's fingerprints. Existing lockfiles are
+used with `--locked`; Cargo creates one when the workspace has none.
 
-Cargo is a package manager that also builds code. It controls the `rustc`
-invocation but limits how much you can customize per-crate flags, sysroot
-paths, linker scripts, and cross-target compilation within a single
-workspace.
-
-Quon drives `rustc` directly and assembles flags per-crate from your
-`quon.rs` configuration. This gives full control over:
-
-- Sysroot paths (custom-compiled `core`/`alloc` for your target)
-- Per-crate `--cfg` flags and features
-- Linker scripts
-- Mixed-target compilation (e.g., a UEFI bootloader and a bare-metal
-  kernel in the same build)
-- Build steps for post-processing
+Direct units use Quon's fingerprints and rustc depfiles, as described in
+[Build cache](./build-cache.md). Custom targets build their sysroots before
+compiling dependent units. Build steps, raw-binary conversion, images and
+runners remain Quon's responsibility with either backend.

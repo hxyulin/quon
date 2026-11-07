@@ -98,15 +98,9 @@ pub struct Cli {
 pub enum Command {
     /// Build the project.
     Build(BuildArgs),
-    /// Run a metadata-only check pass over every crate in the build
-    /// model. Equivalent to `cargo check` but uses quon's per-crate
-    /// flag assembly so the same `--cfg`s, target, sysroot, and
-    /// extern deps that `quon build` would use are applied here too.
+    /// Check the project with its selected Cargo or direct backend.
     Check(CheckArgs),
-    /// Run clippy over every crate in the build model. Same per-crate
-    /// flag assembly as `quon build`, but the program path swaps
-    /// `rustc` for `clippy-driver` (resolved via `$CLIPPY_DRIVER`,
-    /// then a sibling-of-rustc heuristic, then `$PATH`).
+    /// Run Clippy with the project's target, profile and compiler settings.
     Clippy(ClippyArgs),
     /// Write a `quon.rs` for the Cargo workspace in the current
     /// directory, from what its manifests and toolchain files declare.

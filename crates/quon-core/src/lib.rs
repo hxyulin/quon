@@ -11,6 +11,7 @@ pub mod analyzer;
 pub mod build_script;
 pub mod cache;
 mod cargo;
+mod cargo_backend;
 pub mod compile;
 pub mod config;
 pub mod copies;
@@ -291,6 +292,21 @@ pub fn find_copies(
     ctx: &CompileCtx,
     entries: &[(&str, &BuildModel, &ResolvedConfig)],
 ) -> Result<Vec<copies::CopyGroup>> {
+    let analysis = entries
+        .iter()
+        .map(|&(_, model, resolved)| cargo_backend::analysis_model(ctx, model, resolved))
+        .collect::<Result<Vec<_>>>()?;
+    let entries: Vec<_> = entries
+        .iter()
+        .zip(&analysis)
+        .map(|(&(name, model, resolved), analysis)| {
+            let (model, resolved) = analysis
+                .as_ref()
+                .map(|(m, r)| (m, r))
+                .unwrap_or((model, resolved));
+            (name, model, resolved)
+        })
+        .collect();
     let lowered = entries
         .iter()
         .map(|&(_, model, resolved)| {
@@ -549,6 +565,12 @@ pub fn configure(
     resolved: &ResolvedConfig,
     output: Option<&Path>,
 ) -> Result<()> {
+    let cargo_model = model;
+    let analysis = cargo_backend::analysis_model(ctx, model, resolved)?;
+    let (model, resolved) = analysis
+        .as_ref()
+        .map(|(m, r)| (m, r))
+        .unwrap_or((model, resolved));
     let quon_rs_path = resolved.project_root.join("quon.rs");
     let (opt_rs, opt_lib_rs) = if quon_rs_path.is_file() {
         match script_runner::ensure_config_lib(&ctx.rustc_info) {
@@ -575,7 +597,7 @@ pub fn configure(
     let units = unit::lower(model, resolved, &vendor_ctx)?;
     let script_outputs =
         analyzer::read_script_outputs(&units, &ctx.store, &ctx.layout, model, resolved);
-    let json = analyzer::generate_rust_project_json_with_script(
+    let mut json = analyzer::generate_rust_project_json_with_script(
         &analyzer::AnalyzerInput {
             model,
             resolved,
@@ -589,6 +611,7 @@ pub fn configure(
         opt_lib_rs.as_deref(),
     );
 
+    cargo_backend::annotate_analysis(ctx, cargo_model, &mut json)?;
     let default_path;
     let output_path = match output {
         Some(p) => p,

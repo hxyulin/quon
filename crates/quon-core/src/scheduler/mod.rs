@@ -52,6 +52,7 @@ use std::sync::OnceLock;
 /// each node writes once and its dependents read without a lock.
 struct PipelineDispatcher<'a> {
     ctx: &'a CompileCtx,
+    workers: usize,
     model: &'a BuildModel,
     resolved: &'a ResolvedConfig,
     rules: &'a RuleRegistry,
@@ -198,6 +199,11 @@ fn dispatch_compile(
     // The DAG gives a unit that links the sysroot an edge from its
     // target's Sysroot node, so the sysroot has finished by now.
     let u = units.get(unit);
+    if let Some(build) = crate::cargo_backend::output_build(model, units, unit) {
+        return view
+            .cargo_output(build, &u.name)
+            .ok_or_else(|| Error::Compile(format!("Cargo output {} was not published", u.name)));
+    }
     let sysroot_dir: Option<&Path> = match (u.sysroot, u.platform) {
         (true, Platform::Cross(t)) => Some(view.sysroot(t).ok_or_else(|| {
             Error::Compile(format!(
@@ -474,6 +480,7 @@ fn node_label(
             .unwrap_or_else(|| format!("{h:?}"))
     };
     match node {
+        DagNode::Cargo(b) => format!("Cargo {}", model.cargo_builds[b].name),
         DagNode::Sysroot(t) => format!("sysroot {}", target_name(t)),
         DagNode::ConfigCrate(t) => format!("config crate ({})", target_name(t)),
         DagNode::Compile(u) => units.label(u, model, resolved),
@@ -515,6 +522,11 @@ fn node_info(node: DagNode, model: &BuildModel, units: &UnitGraph) -> JobInfo {
         detail: String::new(),
     };
     match node {
+        DagNode::Cargo(b) => named(
+            JobKind::Other,
+            Some(&format!("Cargo {}", model.cargo_builds[b].name)),
+            &b,
+        ),
         DagNode::Sysroot(t) => named(JobKind::Sysroot, Some(&target_name(t)), &t),
         DagNode::ConfigCrate(t) => named(JobKind::ConfigCrate, Some(&target_name(t)), &t),
         DagNode::Compile(u) => {
@@ -556,6 +568,10 @@ fn node_info(node: DagNode, model: &BuildModel, units: &UnitGraph) -> JobInfo {
 }
 
 impl JobDispatcher for PipelineDispatcher<'_> {
+    fn exclusive(&self, node: NodeId) -> bool {
+        matches!(self.dag.nodes[node as usize], DagNode::Cargo(_))
+    }
+
     fn dispatch(&self, node: NodeId, stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> Result<()> {
         let view = self.view();
         let (ctx, model, resolved) = (self.ctx, self.model, self.resolved);
@@ -565,6 +581,19 @@ impl JobDispatcher for PipelineDispatcher<'_> {
             data: NodeData::None,
         };
         let result = match self.dag.nodes[node as usize] {
+            DagNode::Cargo(build) => NodeResult {
+                primary: None,
+                was_cached: false,
+                data: crate::cargo_backend::execute(
+                    ctx,
+                    model,
+                    resolved,
+                    self.units,
+                    build,
+                    self.workers,
+                    stderr,
+                )?,
+            },
             DagNode::Sysroot(target) => {
                 plain(dispatch_sysroot(ctx, model, target, stdout, stderr)?)
             }
@@ -656,8 +685,13 @@ pub fn execute_pipeline(
     workers: usize,
     reporter: &mut dyn Reporter,
 ) -> Result<BuildSummary> {
+    if ctx.verbose {
+        for (domain, reason) in &model.direct_builds {
+            reporter.note(&format!("direct rustc ({domain}): {reason}"));
+        }
+    }
     let prepared = Prepared::new(ctx, model, resolved, vendor_ctx)?;
-    let dispatcher = prepared.dispatcher(ctx, model, resolved, rules);
+    let dispatcher = prepared.dispatcher(ctx, model, resolved, rules, workers);
     let pool = WorkerPool::new(workers);
     pool.execute_with(&prepared.dag, &dispatcher, reporter)?;
 
@@ -702,9 +736,11 @@ impl Prepared {
         model: &'a BuildModel,
         resolved: &'a ResolvedConfig,
         rules: &'a RuleRegistry,
+        workers: usize,
     ) -> PipelineDispatcher<'a> {
         PipelineDispatcher {
             ctx,
+            workers,
             model,
             resolved,
             rules,
@@ -721,7 +757,7 @@ impl Prepared {
 /// Quon neither builds nor caches a prebuilt sysroot.
 fn counted(node: DagNode, model: &BuildModel) -> bool {
     match node {
-        DagNode::Rule(_) => false,
+        DagNode::Rule(_) | DagNode::Cargo(_) => false,
         DagNode::Sysroot(t) => model.targets.get(t).is_some_and(TargetDef::builds_sysroot),
         _ => true,
     }

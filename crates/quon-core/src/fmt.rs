@@ -65,6 +65,7 @@ pub fn run_fmt(
     let mut summary = FmtSummary::default();
     let mut seen = BTreeSet::new();
 
+    let mut crates = Vec::new();
     for crate_ref in &resolved.crates {
         let crate_def = model.crates.get(crate_ref.handle).ok_or_else(|| {
             Error::Compile(format!(
@@ -72,9 +73,35 @@ pub fn run_fmt(
                 crate_ref.handle
             ))
         })?;
-        if !crate_def.is_project_crate
-            || !seen.insert((crate_def.path.clone(), crate_def.edition.clone()))
+        if crate_def.is_project_crate {
+            crates.push((
+                crate_def.name.clone(),
+                crate_def.path.clone(),
+                crate_def.edition.clone(),
+            ));
+        }
+    }
+    let workspaces: BTreeSet<_> = model.cargo_builds.iter().map(|b| &b.workspace).collect();
+    for workspace in workspaces {
+        let metadata = crate::cargo::workspace_metadata(&project_root.join(workspace))?;
+        for package in metadata
+            .packages
+            .iter()
+            .filter(|p| metadata.workspace_members.contains(&p.id))
         {
+            crates.push((
+                package.name.to_string(),
+                package
+                    .manifest_path
+                    .parent()
+                    .expect("manifest parent")
+                    .to_string(),
+                package.edition.to_string(),
+            ));
+        }
+    }
+    for (name, path, edition) in crates {
+        if !seen.insert((project_root.join(&path), edition.clone())) {
             continue;
         }
 
@@ -83,11 +110,11 @@ pub fn run_fmt(
         // crate-type `src/main.rs` / `src/lib.rs` heuristic because we
         // want to format every .rs file the user has, not just the
         // entry point.
-        let crate_dir = project_root.join(&crate_def.path);
+        let crate_dir = project_root.join(&path);
         if !crate_dir.is_dir() {
             return Err(Error::Compile(format!(
                 "crate '{}': source path {} does not exist",
-                crate_def.name,
+                name,
                 crate_dir.display()
             )));
         }
@@ -95,14 +122,12 @@ pub fn run_fmt(
         // Stable file order makes the invocation reproducible.
         let files = collect_rs_files(&crate_dir)?;
         if files.is_empty() {
-            summary.skipped.push(crate_def.name.clone());
+            summary.skipped.push(name.clone());
             continue;
         }
 
         let mut cmd = Command::new(&rustfmt);
-        cmd.current_dir(project_root)
-            .arg("--edition")
-            .arg(&crate_def.edition);
+        cmd.current_dir(project_root).arg("--edition").arg(&edition);
         if check_mode {
             cmd.arg("--check");
         }
@@ -112,14 +137,11 @@ pub fn run_fmt(
 
         let output = cmd.output().map_err(|e| {
             Error::Diagnostics(vec![
-                Diagnostic::error(format!(
-                    "failed to spawn rustfmt for crate '{}': {e}",
-                    crate_def.name
-                ))
-                .with_note(format!(
-                    "tried to invoke {} (set $RUSTFMT to override)",
-                    rustfmt.display()
-                )),
+                Diagnostic::error(format!("failed to spawn rustfmt for crate '{}': {e}", name))
+                    .with_note(format!(
+                        "tried to invoke {} (set $RUSTFMT to override)",
+                        rustfmt.display()
+                    )),
             ])
         })?;
 
@@ -128,13 +150,13 @@ pub fn run_fmt(
         } else if check_mode && output.status.code() == Some(1) && output.stderr.is_empty() {
             // A formatting diff is exit 1 without an error on stderr.
             // Preserve syntax and invocation errors in the other branch.
-            summary.unformatted.push(crate_def.name.clone());
+            summary.unformatted.push(name.clone());
         } else {
             // Preserve failures in either mode, including syntax errors.
             return Err(Error::Diagnostics(vec![
                 Diagnostic::error(format!(
                     "rustfmt failed on crate '{}': exit={:?}",
-                    crate_def.name,
+                    name,
                     output.status.code()
                 ))
                 .with_note(format!(

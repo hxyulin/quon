@@ -41,6 +41,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// work to perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub enum DagNode {
+    /// Cargo owns this package domain, including its dependency closure.
+    Cargo(usize),
     /// Build the custom sysroot for a specific target triple.
     Sysroot(Handle<TargetDef>),
     /// Generate + compile the `<project>_config` crate for a specific target.
@@ -251,7 +253,9 @@ pub fn build_dag_with(
         }
     };
     // A host profile has no sysroot or config crate of its own.
-    if let Some(t) = resolved.profile.cross_target() {
+    if model.cargo_builds.is_empty()
+        && let Some(t) = resolved.profile.cross_target()
+    {
         insert_target(&mut dag, t, true);
     }
     for (_, unit) in units.iter() {
@@ -260,6 +264,9 @@ pub fn build_dag_with(
         }
     }
     for (id, _) in units.iter() {
+        if let Some(build) = crate::cargo_backend::output_build(model, units, id) {
+            dag.insert_node(DagNode::Cargo(build));
+        }
         dag.insert_node(DagNode::Compile(id));
     }
     for (id, _) in units.runs() {
@@ -330,9 +337,13 @@ pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNo
         }
     };
     match node {
+        DagNode::Cargo(_) => Vec::new(),
         DagNode::Sysroot(_) => Vec::new(),
         DagNode::ConfigCrate(t) => vec![DagNode::Sysroot(t)],
         DagNode::Compile(id) => {
+            if let Some(build) = crate::cargo_backend::output_build(model, units, id) {
+                return vec![DagNode::Cargo(build)];
+            }
             let unit = units.get(id);
             let mut out = Vec::new();
             if let Platform::Cross(t) = unit.platform {

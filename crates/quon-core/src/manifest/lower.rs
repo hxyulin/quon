@@ -129,6 +129,9 @@ pub fn expand_loaded(
     cache_dir: Option<&Path>,
     loaded: &mut LoadedWorkspace,
 ) -> Result<Vec<Diagnostic>> {
+    if raw.host_tests.is_empty() && raw.crates.iter().all(|(_, c)| c.manifest.is_none()) {
+        return Ok(Vec::new());
+    }
     let set = match &loaded.0 {
         Some(set) => set.clone(),
         None => {
@@ -346,10 +349,16 @@ pub fn expand_with(
         .collect();
 
     check_unsupported(&graph, &roots, &mut errors);
-    for r in roots
+    let cargo_host_tests: BTreeSet<_> = raw
+        .cargo_builds
         .iter()
-        .filter(|r| !host_tests.iter().any(|h| h.package == r.package))
-    {
+        .filter(|b| b.host_tests)
+        .flat_map(|b| b.roots.iter().map(|r| r.package.as_str()))
+        .collect();
+    for r in roots.iter().filter(|r| {
+        !host_tests.iter().any(|h| h.package == r.package)
+            && !cargo_host_tests.contains(graph.packages[r.package].name())
+    }) {
         let pkg = &graph.packages[r.package];
         for t in pkg.tests.iter().filter(|t| t.test && t.harness) {
             warnings.push(
@@ -549,7 +558,9 @@ fn check_declared_crates(
             (normalize(p.manifest_dir()), p.name())
         })
         .collect();
-    for (_, c) in raw.crates.iter().filter(|(_, c)| c.manifest.is_none()) {
+    for (_, c) in raw.crates.iter().filter(|(_, c)| {
+        c.manifest.is_none() && !c.cargo.as_ref().is_some_and(|c| c.build.is_some())
+    }) {
         if let Some(pkg) = unit_names.get(c.name.as_str()) {
             errors.push(
                 Diagnostic::error(format!(
@@ -873,6 +884,7 @@ fn lower_unit(
         group: synthetic_group(&u.domain),
         is_project_crate: pkg.is_member,
         cargo: Some(CargoUnitDef {
+            build: None,
             rustc_name,
             package: CargoPackageDef {
                 name: pkg.name().to_string(),

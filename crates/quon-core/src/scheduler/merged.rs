@@ -57,6 +57,15 @@ pub fn execute_entries(
     workers: usize,
     reporter: &mut dyn Reporter,
 ) -> Result<BuildSummary> {
+    if ctx.verbose {
+        let reasons: std::collections::BTreeSet<_> = entries
+            .iter()
+            .flat_map(|e| e.model.direct_builds.iter())
+            .collect();
+        for (domain, reason) in reasons {
+            reporter.note(&format!("direct rustc ({domain}): {reason}"));
+        }
+    }
     let prepared = entries
         .iter()
         .map(|e| Prepared::new(ctx, e.model, e.resolved, e.vendor_ctx))
@@ -64,7 +73,7 @@ pub fn execute_entries(
     let dispatchers: Vec<PipelineDispatcher<'_>> = entries
         .iter()
         .zip(&prepared)
-        .map(|(e, p)| p.dispatcher(ctx, e.model, e.resolved, rules))
+        .map(|(e, p)| p.dispatcher(ctx, e.model, e.resolved, rules, workers))
         .collect();
 
     // Entries in order and nodes in id order, so group ids, and with
@@ -130,8 +139,26 @@ pub fn execute_entries(
             units: &p.units,
         })
         .collect();
+    let mut cargo_identities: BTreeMap<String, std::collections::BTreeSet<String>> =
+        BTreeMap::new();
+    for p in &prepared {
+        for result in p.results.iter().filter_map(|r| r.get()) {
+            if let super::NodeData::Cargo { identities, .. } = &result.data {
+                for (key, values) in identities {
+                    cargo_identities
+                        .entry(key.clone())
+                        .or_default()
+                        .extend(values.iter().cloned());
+                }
+            }
+        }
+    }
     let crates_with_copies = if ctx.driver() == crate::compile::DriverKind::Rustc {
         crate::copies::find(&units).len()
+            + cargo_identities
+                .values()
+                .filter(|copies| copies.len() > 1)
+                .count()
     } else {
         0
     };
@@ -162,6 +189,21 @@ fn merge_key(
 ) -> Result<String> {
     let (model, resolved) = (entry.model, entry.resolved);
     Ok(match node {
+        DagNode::Cargo(b) => format!(
+            "cargo\0{}\0{}",
+            crate::cargo_backend::key(&model.cargo_builds[b])?,
+            resolved.profile.name
+        ),
+        DagNode::Compile(u) if crate::cargo_backend::output_build(model, &p.units, u).is_some() => {
+            let b = crate::cargo_backend::output_build(model, &p.units, u)
+                .expect("guarded Cargo output");
+            format!(
+                "cargo-output\0{}\0{}\0{}",
+                crate::cargo_backend::key(&model.cargo_builds[b])?,
+                resolved.profile.name,
+                p.units.get(u).name
+            )
+        }
         DagNode::Compile(u) => format!(
             "compile\0{}",
             p.units.cache_key(u, &ctx.layout, model, resolved)?
@@ -194,6 +236,11 @@ struct MergedDispatcher<'a, 'd> {
 }
 
 impl JobDispatcher for MergedDispatcher<'_, '_> {
+    fn exclusive(&self, node: NodeId) -> bool {
+        let (e, local) = self.groups[node as usize][0];
+        self.dispatchers[e].exclusive(local)
+    }
+
     fn dispatch(&self, node: NodeId, stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> Result<()> {
         let members = &self.groups[node as usize];
         let (e, local) = members[0];

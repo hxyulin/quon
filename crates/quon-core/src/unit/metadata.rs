@@ -155,6 +155,14 @@ pub(crate) fn unit_metadata(
     config: Option<Metadata>,
 ) -> Metadata {
     let mut h = FieldHasher::new("quon.unit.v2");
+    if let Some(identity) = unit
+        .settings
+        .cargo
+        .as_ref()
+        .and_then(|c| c.build_identity.as_ref())
+    {
+        h.field("cargo-build").field(identity);
+    }
     h.field(&unit.package.name).field(&unit.package.version);
     match &unit.package.source {
         PackageSource::Path(p) => h.field(format!("path:{}", project_relative(p, project_root))),

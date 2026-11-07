@@ -27,6 +27,12 @@ use std::path::PathBuf;
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct RawBuildModel {
     pub project: Option<ProjectDef>,
+    /// Cargo owns these dependency closures; crates describe only their outputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cargo_builds: Vec<crate::cargo_build::CargoBuild>,
+    /// Why a package domain needs direct compilation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub direct_builds: BTreeMap<String, String>,
     pub targets: Arena<TargetDef>,
     pub profiles: Arena<RawProfileDef>,
     pub groups: Arena<RawGroupDef>,

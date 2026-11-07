@@ -5,6 +5,7 @@
 //! to depend on without dragging in the build engine.
 
 pub mod build_model;
+pub mod cargo_build;
 pub mod config_frontend;
 pub mod diagnostic;
 pub mod handle;
@@ -17,6 +18,7 @@ pub mod script_protocol;
 pub mod source;
 
 pub use build_model::*;
+pub use cargo_build::{CargoBuild, CargoBuildOutput, CargoBuildRoot, CargoTarget};
 pub use handle::{Arena, Handle};
 pub use intern::{InternDiagnostic, intern};
 pub use kconfig::*;

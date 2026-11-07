@@ -219,6 +219,9 @@ pub struct UnitSettings {
 /// Flags and env a manifest unit gets because Cargo passes them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CargoSettings {
+    /// Feature-domain identity of an opaque Cargo output. Its dependency
+    /// closure is absent from the unit table, so this distinguishes copies.
+    pub build_identity: Option<String>,
     /// `--check-cfg` values: `docsrs` and `test`, the declared
     /// features, the `unexpected_cfgs` lint's `check-cfg` list, and one
     /// per `cfg_flag` Quon injects, so `unexpected_cfgs` warns only
@@ -255,6 +258,7 @@ fn cargo_settings(c: &CargoUnitDef, cfg_flags: &[String]) -> CargoSettings {
         check_cfg.push(decl);
     }
     CargoSettings {
+        build_identity: None,
         check_cfg,
         lints: c.lints.clone(),
         env: c.env.clone(),
@@ -821,6 +825,27 @@ pub fn lower(
             package.source,
             PackageSource::Registry { .. } | PackageSource::Git { .. }
         );
+        let mut cargo = def
+            .cargo
+            .as_ref()
+            .map(|c| cargo_settings(c, &def.cfg_flags));
+        if let Some(build) = def.cargo.as_ref().and_then(|c| c.build) {
+            let build = &model.cargo_builds[build];
+            let output = build
+                .outputs
+                .iter()
+                .find(|o| o.name == def.name)
+                .ok_or_else(|| {
+                    Error::Config(format!(
+                        "Cargo build {} has no output {}",
+                        build.name, def.name
+                    ))
+                })?;
+            let identity = serde_json::to_vec(&(&build.name, &build.roots, &output.selector))
+                .map_err(|e| Error::Config(format!("Cargo output identity: {e}")))?;
+            cargo.as_mut().expect("Cargo settings").build_identity =
+                Some(blake3::hash(&identity).to_hex().to_string());
+        }
         units.push(BuildUnit {
             name: def.name.clone(),
             crate_name,
@@ -849,10 +874,7 @@ pub fn lower(
                     .map(|ls| resolved.project_root.join(ls)),
                 incremental: true,
                 always_rustc: false,
-                cargo: def
-                    .cargo
-                    .as_ref()
-                    .map(|c| cargo_settings(c, &def.cfg_flags)),
+                cargo,
             },
             metadata: Metadata::default(),
             is_build_script: false,

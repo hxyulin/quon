@@ -16,7 +16,7 @@
 //!
 //! Build scripts are left out: their copies follow their package's.
 
-use crate::unit::{BuildUnit, DepTarget, Metadata, Platform, UnitGraph, UnitId};
+use crate::unit::{BuildUnit, DepTarget, Metadata, Platform, UnitGraph, UnitId, UnitOrigin};
 use quon_model::BuildModel;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -81,7 +81,9 @@ pub fn find(entries: &[EntryUnits<'_>]) -> Vec<CopyGroup> {
     let mut groups: BTreeMap<Key, BTreeMap<Metadata, (BTreeSet<String>, At)>> = BTreeMap::new();
     for (e, entry) in entries.iter().enumerate() {
         for (id, unit) in entry.units.iter() {
-            if unit.is_build_script {
+            if unit.is_build_script
+                || matches!(unit.origin, UnitOrigin::Crate(h) if entry.model.crates.get(h).and_then(|c| c.cargo.as_ref()).is_some_and(|c| c.build.is_some()))
+            {
                 continue;
             }
             let key = (

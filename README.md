@@ -1,10 +1,11 @@
 # Quon
 
 Quon is a declarative build system for Rust. It reads your Cargo
-workspace, drives `rustc` directly, and handles the parts Cargo leaves
+workspace, uses Cargo for compatible package builds, and handles the parts Cargo leaves
 to shell scripts: several targets in one build, custom targets and
 sysroots, linker scripts, post-build steps, and runners such as QEMU.
-The whole build is described in `quon.rs`, a Rust file that lives next
+Configurations needing custom sysroots or injected dependencies use direct
+`rustc` compilation. The whole build is described in `quon.rs`, a Rust file that lives next
 to your `Cargo.toml`.
 
 ![A clean quon build and quon test of the Hadron kernel](docs/src/images/hadron-build.gif)
@@ -128,7 +129,8 @@ full API, including how to
 
 ## Features
 
-- **Direct `rustc` invocation**: per-crate flag assembly from the Cargo
+- **Cargo and direct compilation**: Cargo owns compatible dependency closures.
+  Direct builds keep per-crate flag assembly from the Cargo
   manifests
 - **Host and cross builds**: each package builds for the host, a
   builtin target or a `.json` target

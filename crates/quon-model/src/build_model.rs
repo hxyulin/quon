@@ -13,6 +13,16 @@ pub(crate) fn default_true() -> bool {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BuildModel {
     pub project: Option<ProjectDef>,
+    /// Selected package declarations before Cargo takes ownership. Editor
+    /// project generation expands these on demand; compilation never does.
+    #[serde(skip)]
+    pub manifest_inputs: Option<Box<crate::raw::RawBuildModel>>,
+    /// Cargo owns these dependency closures; crates describe only their outputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cargo_builds: Vec<crate::cargo_build::CargoBuild>,
+    /// Why a package domain needs direct compilation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub direct_builds: BTreeMap<String, String>,
     pub targets: Arena<TargetDef>,
     pub profiles: Arena<ProfileDef>,
     pub groups: Arena<GroupDef>,
@@ -557,6 +567,9 @@ pub struct CrateDef {
 /// declared crate: the data rustc needs that Cargo would pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CargoUnitDef {
+    /// Index of the Cargo build that produces this output. None for direct units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<usize>,
     /// `--crate-name`: the lib name or bin name, `-` replaced by `_`.
     /// The crate's `name` is the unit name (`syn@host`), which differs.
     pub rustc_name: String,

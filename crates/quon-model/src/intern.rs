@@ -52,6 +52,8 @@ pub fn intern(raw: RawBuildModel) -> (BuildModel, Vec<InternDiagnostic>) {
     // Pass 1 — copy types that need no resolution.
     let mut model = BuildModel {
         project: raw.project,
+        cargo_builds: raw.cargo_builds,
+        direct_builds: raw.direct_builds,
         targets: raw.targets,
         rules: raw.rules,
         external_deps: raw.external_deps,

@@ -134,6 +134,11 @@ pub struct BuildSummary {
 /// implementor is responsible for internal synchronisation (typically via
 /// `Mutex` or atomic operations if state is needed).
 pub trait JobDispatcher: Sync {
+    /// Reserve the pool for a job that schedules its own compiler processes.
+    fn exclusive(&self, _node: NodeId) -> bool {
+        false
+    }
+
     fn dispatch(&self, node: NodeId, stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> Result<()>;
 
     /// Name of `node` in failure messages. The pipeline dispatcher names
@@ -548,6 +553,13 @@ fn execute_parallel(
             // Stop dispatching new jobs once an error has been seen.
             if !errored {
                 while let Some(&node_id) = ready.iter().next() {
+                    // Cargo uses the whole -j budget internally. Drain existing
+                    // jobs first, then keep other work out until it completes.
+                    if running.keys().any(|&n| dispatcher.exclusive(n))
+                        || (dispatcher.exclusive(node_id) && in_flight != 0)
+                    {
+                        break;
+                    }
                     if let Some(&worker_idx) = idle.iter().next() {
                         ready.remove(&node_id);
                         idle.remove(&worker_idx);
@@ -851,6 +863,55 @@ mod tests {
     // -----------------------------------------------------------------------
     // Test 10: execute_empty_dag_is_noop
     // -----------------------------------------------------------------------
+    #[test]
+    fn exclusive_jobs_reserve_the_entire_pool() {
+        struct Exclusive {
+            id: NodeId,
+            events: Mutex<Vec<(NodeId, bool)>>,
+        }
+        impl JobDispatcher for Exclusive {
+            fn exclusive(&self, node: NodeId) -> bool {
+                node == self.id
+            }
+            fn dispatch(&self, node: NodeId, _: &mut Vec<u8>, _: &mut Vec<u8>) -> Result<()> {
+                self.events.lock().expect("events lock").push((node, true));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                self.events.lock().expect("events lock").push((node, false));
+                Ok(())
+            }
+        }
+        // Exercise both an exclusive job ready first and one that must wait
+        // for an already-running ordinary job to drain.
+        for id in [0, 1] {
+            let dispatcher = Exclusive {
+                id,
+                events: Mutex::new(Vec::new()),
+            };
+            WorkerPool::new(3)
+                .execute(
+                    &independent_dag(5),
+                    &dispatcher,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            let events = dispatcher.events.lock().expect("events lock");
+            let begin = events.iter().position(|e| *e == (id, true)).unwrap();
+            let end = events.iter().position(|e| *e == (id, false)).unwrap();
+            assert_eq!(
+                end,
+                begin + 1,
+                "another job overlapped exclusive job {id}: {events:?}"
+            );
+            let started = events[..begin].iter().filter(|(_, start)| *start).count();
+            let finished = events[..begin].iter().filter(|(_, start)| !start).count();
+            assert_eq!(
+                started, finished,
+                "exclusive job {id} started before ordinary jobs drained: {events:?}"
+            );
+        }
+    }
+
     #[test]
     fn execute_empty_dag_is_noop() {
         let pool = WorkerPool::new(1);

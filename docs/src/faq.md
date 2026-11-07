@@ -2,8 +2,9 @@
 
 ## Why not just use Cargo?
 
-Quon works with Cargo rather than around it: it reads the Cargo
-manifests on every build. It adds what Cargo leaves to scripts:
+Quon uses Cargo to compile compatible package dependency closures. It
+retains direct compilation for custom sysroots and per-crate settings that
+Cargo cannot express. It reads manifests on every build. It adds what Cargo leaves to scripts:
 
 - **Several targets in one build**, each package or crate for its own
   triple.

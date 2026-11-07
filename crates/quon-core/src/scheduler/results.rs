@@ -27,6 +27,13 @@ use std::sync::{Arc, OnceLock};
 pub enum NodeData {
     #[default]
     None,
+    /// Published Cargo outputs and the freshness Cargo reported for each.
+    Cargo {
+        outputs: std::collections::BTreeMap<String, (Option<PathBuf>, bool)>,
+        /// Cargo's intermediate artifact identities, used to count copies
+        /// without resolving its dependency graph a second time.
+        identities: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    },
     BuildScript(Arc<BuildScriptOutput>),
     /// `rustc-link-search` values, in dep order then the unit's own,
     /// without duplicates.
@@ -64,6 +71,18 @@ pub(crate) fn node_of_unit(dag: &Dag, units: &UnitGraph) -> Vec<NodeId> {
 }
 
 impl<'a> ResultView<'a> {
+    pub(crate) fn cargo_output(&self, build: usize, name: &str) -> Option<NodeResult> {
+        let NodeData::Cargo { outputs, .. } = &self.node(DagNode::Cargo(build))?.data else {
+            return None;
+        };
+        let (path, fresh) = outputs.get(name)?;
+        Some(NodeResult {
+            primary: path.clone(),
+            was_cached: *fresh,
+            data: NodeData::None,
+        })
+    }
+
     pub(crate) fn new(
         dag: &'a Dag,
         results: &'a [OnceLock<NodeResult>],

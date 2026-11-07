@@ -12,7 +12,7 @@ mod support;
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use support::{copy_dir_all, rustc_available, seed_sysroot, setup, summary};
@@ -248,15 +248,14 @@ fn registry_dependency_builds_from_cargo_sources_then_vendor_dir() {
     let seeded = seed_sysroot(&project);
     let (_, first) = quon_ok(&project, &["build"], &[]);
     let (built, cached) = summary(&first);
-    assert!(built >= 2, "{first}");
+    assert_eq!(built, 1, "Cargo publishes the kernel output: {first}");
     assert_eq!(cached, seeded, "{first}");
     // `--cap-lints allow` silences the registry package's warning.
     assert!(!first.contains("unused variable"), "{first}");
-    let map = fs::read_to_string(project.join("build/cargo-sources.json")).unwrap();
-    assert!(map.contains("fakeflags-1.0.0"), "{map}");
+    assert!(first.contains("Cargo x86_64-unknown-none"), "{first}");
 
-    // The cached source map answers without Cargo.
-    let (_, second) = quon_ok(&project, &["build"], &without_cargo);
+    // Cargo checks the dependency closure's freshness on each build.
+    let (_, second) = quon_ok(&project, &["build"], &[]);
     assert_eq!(summary(&second), (0, built + seeded), "{second}");
 
     // Vendor mode, with the directory `quon vendor` would fill.
@@ -269,7 +268,11 @@ fn registry_dependency_builds_from_cargo_sources_then_vendor_dir() {
     use_vendor_dir(&project);
     // The source path moved: fakeflags and the kernel rebuild.
     let (_, third) = quon_ok(&project, &["build"], &without_cargo);
-    assert_eq!(summary(&third).0, 2, "{third}");
+    assert_eq!(
+        summary(&third).0,
+        3,
+        "direct compilation also creates its config crate: {third}"
+    );
 
     // Vendored sources are stat'ed: an edit rebuilds.
     append(
@@ -347,9 +350,8 @@ fn registry_dependency_from_crates_io_and_quon_vendor() {
     let seeded = seed_sysroot(&project);
     let (_, first) = quon_ok(&project, &["build"], &[]);
     let (built, _) = summary(&first);
-    let map = fs::read_to_string(project.join("build/cargo-sources.json")).unwrap();
-    assert!(map.contains("registry/src"), "{map}");
-    let (_, second) = quon_ok(&project, &["build"], &without_cargo);
+    assert!(first.contains("Cargo x86_64-unknown-none"), "{first}");
+    let (_, second) = quon_ok(&project, &["build"], &[]);
     assert_eq!(summary(&second), (0, built + seeded), "{second}");
 
     let (stdout, _) = quon_ok(&project, &["vendor"], &[]);
@@ -367,7 +369,11 @@ fn registry_dependency_from_crates_io_and_quon_vendor() {
 
     use_vendor_dir(&project);
     let (_, third) = quon_ok(&project, &["build"], &without_cargo);
-    assert_eq!(summary(&third).0, 2, "{third}");
+    assert_eq!(
+        summary(&third).0,
+        3,
+        "direct compilation also creates its config crate: {third}"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -376,15 +382,12 @@ fn registry_dependency_from_crates_io_and_quon_vendor() {
 
 /// Labels of the build-script runs a `-v` build reran.
 fn reran_scripts(stderr: &str) -> Vec<&str> {
-    let mut runs: Vec<&str> = stderr
+    stderr
         .lines()
-        .filter_map(|l| l.strip_prefix("rebuilding build script of "))
-        .map(|l| l.split_once(": ").map_or(l, |(what, _)| what))
-        // Script compiles are labelled `(compile)`; keep the runs.
-        .filter(|what| !what.ends_with("(compile)"))
-        .collect();
-    runs.sort_unstable();
-    runs
+        .filter(|line| {
+            line.trim_start().starts_with("Running `") && line.contains("build_script_build`")
+        })
+        .collect()
 }
 
 /// `e_entry` of a 64-bit little-endian ELF file.
@@ -431,9 +434,15 @@ fn build_scripts_of_path_packages_run_and_rerun_on_their_inputs() {
     fs::write(project.join("probe/probe.txt"), "changed\n").unwrap();
     let (_, third) = quon_ok(&project, &["-v", "build"], &[]);
     let reran = reran_scripts(&third);
-    assert_eq!(reran.len(), 2, "{third}");
+    assert_eq!(
+        reran.len(),
+        4,
+        "Cargo also reruns consumers of links metadata: {third}"
+    );
     assert!(
-        reran.iter().all(|r| r.starts_with("crate probe")),
+        reran
+            .iter()
+            .all(|r| r.contains("/probe/") || r.contains("/consumer/")),
         "{third}"
     );
 
@@ -450,37 +459,20 @@ fn build_scripts_of_path_packages_run_and_rerun_on_their_inputs() {
 // Hadron-shaped workspace (`tests/fixtures/cargo-hadron`)
 // ---------------------------------------------------------------------
 
-/// Every file under `dir` whose name starts with `prefix`.
-fn files_named(dir: &Path, prefix: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(files_named(&path, prefix));
-        } else if entry.file_name().to_string_lossy().starts_with(prefix) {
-            out.push(path);
-        }
-    }
-    out
-}
-
-/// The `output` files of the runs of `package`'s build script under
-/// `platform_dir`.
-fn run_outputs(platform_dir: &Path, package: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(platform_dir.join("build")) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.strip_prefix(package)
-                .is_some_and(|rest| rest.starts_with('-'))
+/// Last successful artifact and build-script messages from every Cargo domain.
+fn cargo_messages(project: &Path) -> Vec<serde_json::Value> {
+    let mut dirs: Vec<_> = fs::read_dir(project.join("build/cargo"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .flat_map(|dir| {
+            serde_json::from_slice::<Vec<serde_json::Value>>(
+                &fs::read(dir.join("last-build.json")).unwrap(),
+            )
+            .unwrap()
         })
-        .filter_map(|e| fs::read_to_string(e.path().join("output")).ok())
         .collect()
 }
 
@@ -522,25 +514,38 @@ fn hadron_shaped_workspace_builds_proc_macros_and_zerocopy() {
             .is_file()
     );
 
-    // The build scripts of the proc macro's deps ran for the host.
-    let host = build.join("host");
-    for package in ["proc-macro2", "quote"] {
-        assert_eq!(run_outputs(&host, package).len(), 1, "{package}: {first}");
+    let messages = cargo_messages(&project);
+    let scripts: Vec<_> = messages
+        .iter()
+        .filter(|m| m["reason"] == "build-script-executed")
+        .collect();
+    for package in ["proc-macro2", "quote", "zerocopy"] {
+        assert!(
+            scripts.iter().any(|m| m["package_id"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("#{package}@"))),
+            "{package}: {messages:#?}"
+        );
     }
-    // zerocopy's ran for the target, and on a current toolchain sets
-    // only check-cfgs.
-    let cross = build.join("cross/x86_64-unknown-none/dev");
-    let zerocopy = run_outputs(&cross, "zerocopy");
-    assert_eq!(zerocopy.len(), 1, "{first}");
-    assert!(zerocopy[0].contains("rustc-check-cfg="), "{}", zerocopy[0]);
-    assert!(!zerocopy[0].contains("rustc-cfg="), "{}", zerocopy[0]);
-
-    // Proc macros and their deps are host-only.
-    assert!(!files_named(&host.join("deps"), "libhello_derive-").is_empty());
-    assert!(!files_named(&host.join("deps"), "libzerocopy_derive-").is_empty());
-    assert!(!files_named(&host.join("deps"), "libsyn-").is_empty());
-    assert!(files_named(&build.join("cross"), "libsyn-").is_empty());
-
+    let artifacts: Vec<_> = messages
+        .iter()
+        .filter(|m| m["reason"] == "compiler-artifact")
+        .collect();
+    for package in ["hello-derive", "zerocopy-derive", "syn"] {
+        let artifact = artifacts
+            .iter()
+            .find(|m| m["target"]["name"].as_str() == Some(package.replace('-', "_").as_str()))
+            .unwrap_or_else(|| panic!("missing {package}: {artifacts:#?}"));
+        for file in artifact["filenames"].as_array().unwrap() {
+            let path = file.as_str().unwrap();
+            assert!(Path::new(path).is_file(), "{path}");
+            assert!(
+                !path.contains("/x86_64-unknown-none/"),
+                "host package {package}: {path}"
+            );
+        }
+    }
     let (_, second) = quon_ok(&project, &["build"], &[]);
     assert_eq!(summary(&second), (0, built + seeded), "{second}");
 
@@ -554,9 +559,9 @@ fn hadron_shaped_workspace_builds_proc_macros_and_zerocopy() {
             .unwrap_or_else(|| panic!("{package}: no proc_macro_dylib_path: {entry:#}"));
         assert!(Path::new(dylib).is_file(), "{package}: {dylib} missing");
     }
-    for (package, platform_dir, target) in [
-        ("proc-macro2", &host, None),
-        ("zerocopy", &cross, Some("x86_64-unknown-none")),
+    for (package, target) in [
+        ("proc-macro2", None),
+        ("zerocopy", Some("x86_64-unknown-none")),
     ] {
         let entry = crate_entry(&crates, package, target);
         // Registry packages are indexed from Cargo's registry cache.
@@ -566,14 +571,20 @@ fn hadron_shaped_workspace_builds_proc_macros_and_zerocopy() {
             .as_str()
             .unwrap_or_else(|| panic!("{package}: no OUT_DIR: {entry:#}"));
         assert!(Path::new(out_dir).is_dir(), "{package}: {out_dir} missing");
-        // Every `rustc-cfg` the run printed, after the features.
-        let output = &run_outputs(platform_dir, package)[0];
-        let script_cfgs: Vec<&str> = output
-            .lines()
-            .filter_map(|l| {
-                l.strip_prefix("cargo::rustc-cfg=")
-                    .or_else(|| l.strip_prefix("cargo:rustc-cfg="))
+        let output = scripts
+            .iter()
+            .find(|m| {
+                m["package_id"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("#{package}@"))
             })
+            .unwrap();
+        let script_cfgs: Vec<_> = output["cfgs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
             .collect();
         let cfgs: Vec<&str> = entry["cfg"]
             .as_array()
@@ -586,7 +597,10 @@ fn hadron_shaped_workspace_builds_proc_macros_and_zerocopy() {
     }
     // proc-macro2's script sets cfgs on every toolchain, so the
     // comparison above is not vacuous.
-    assert!(run_outputs(&host, "proc-macro2")[0].contains("rustc-cfg="));
+    assert!(scripts.iter().any(
+        |m| m["package_id"].as_str().unwrap().contains("#proc-macro2@")
+            && !m["cfgs"].as_array().unwrap().is_empty()
+    ));
 }
 
 /// Run `quon configure` in `project` and return the `crates` array of

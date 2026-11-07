@@ -1,5 +1,17 @@
 # Build Cache
 
+Cargo-backed package builds use Cargo's cache under `build/cargo/`.
+Quon invokes Cargo every time and reads its freshness results. It then
+checks each published output and restores missing or modified copies.
+The build summary counts declared Cargo outputs, rather than every
+intermediate crate Cargo compiled. `quon -v build` includes Cargo's own
+compiler and build-script progress.
+
+The fingerprint rules below apply to direct compilation and Quon's
+other cached steps. See [Backend selection](./how-it-works.md#backend-selection)
+for when each compiler is used.
+
+
 Quon uses a hybrid two-tier freshness model to avoid unnecessary
 recompilation. The goal is to never recompile a crate whose inputs have
 not changed, while also never silently using a stale artifact.

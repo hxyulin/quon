@@ -2,8 +2,9 @@
 
 ## Why is this needed?
 
-Quon does not use `Cargo.toml`, so rust-analyzer has no project model out of
-the box. Without a project model, the language server cannot resolve crates,
+Quon combines Cargo packages with target-specific settings and generated
+configuration. `quon configure` exports that combined project model.
+Without a project model, the language server cannot resolve crates,
 dependencies, or target-specific `cfg` flags -- meaning no completions, no
 go-to-definition, and spurious error highlights everywhere.
 
@@ -63,8 +64,8 @@ what the last `quon build` left behind:
   only after a build. Until then rust-analyzer reports the macro as
   unexpanded.
 - Build-script cfgs, `OUT_DIR` and `rustc-env` come from the build script's
-  fingerprint record in `build/.fingerprint/`. Before the first build there is
-  no record, and these fields are left out.
+  fingerprint record in `build/.fingerprint/`, or the artifact messages in
+  `build/cargo/`. Before the first build these fields are left out.
 
 So after cloning a project, run `quon build` once, then `quon configure`.
 Cargo runs build scripts during `cargo check` for the same reason; Quon keeps
@@ -100,3 +101,10 @@ restart the language server.
 **Changes to `quon.rs` are not reflected** -- `rust-project.json` is a
 snapshot. Re-run `quon configure` after editing the build script, then restart
 the language server.
+
+
+For Cargo-backed builds, dependency expansion happens on demand during
+`quon configure`, rather than during compilation. The editor model reads
+build-script cfgs, environments and proc-macro paths from the last
+successful Cargo build. Run `quon build` or `quon check`, then configure
+again after a build-script change.

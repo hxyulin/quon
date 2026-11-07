@@ -1,25 +1,14 @@
 //! `quon test` on the host: the libtest executables of the
 //! `q.host_tests()` packages.
 //!
-//! Manifest expansion lowers each host-test package's lib and its
-//! `harness = true` tests to [`CrateType::Test`] crates in the
-//! `cargo:host-test` group (see `manifest::lower`). The build that
-//! `quon test` runs compiles them with the rest of the test crates;
-//! this module finds their executables and how to start them.
+//! Cargo owns compatible packages' test compilation. Their outputs use
+//! the same predictable Quon paths as direct test builds. Quon runs each
+//! executable from its package directory with its recorded runtime env.
+//! Cargo also supplies the doctest invocation. Direct builds keep their
+//! stored rustdoc command; see [`crate::compile::doctest`].
 //!
-//! The executable paths come from the same unit lowering the build
-//! uses ([`crate::unit::lower`]), so they name the files that build
-//! wrote. A run right after the build cannot pick up a stale binary.
-//! Under `--no-build` the files may predate the sources, as with any
-//! `--no-build` run.
-//!
-//! Each executable runs as `cargo test` runs it: from its package's
-//! directory, with the `CARGO_*` variables the crate was compiled
-//! with.
-//!
-//! A package's doctests run after its other tests, with the `rustdoc
-//! --test` command the build stored next to its lib test executable
-//! (see [`crate::compile::doctest`]).
+//! Under `--no-build` executables may predate their sources. Doctests
+//! still compile when run, as they do under Cargo.
 
 use crate::compile::CompileCtx;
 use crate::error::{Error, Result};
@@ -32,6 +21,8 @@ use std::process::Command;
 /// One host test run: a libtest executable, or a package's doctests.
 #[derive(Debug, Clone)]
 pub struct HostTest {
+    /// How the command accepts the user's test arguments.
+    pub driver: HostTestDriver,
     /// The package the tests belong to.
     pub package: String,
     /// The crate root, relative to the package directory:
@@ -52,17 +43,28 @@ pub struct HostTest {
     pub unbuilt: bool,
 }
 
+/// Test-argument conventions of the programs Quon runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostTestDriver {
+    Harness,
+    Rustdoc,
+    Cargo,
+}
+
 impl HostTest {
     /// The command that runs the tests, with `args` passed to libtest.
     pub fn command(&self, args: &[OsString]) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args);
-        if self.doctest {
+        if self.driver == HostTestDriver::Rustdoc {
             // rustdoc hands libtest only what follows `--test-args`.
             for a in args {
                 cmd.arg("--test-args").arg(a);
             }
         } else {
+            if self.driver == HostTestDriver::Cargo {
+                cmd.arg("--");
+            }
             cmd.args(args);
         }
         cmd.current_dir(&self.dir).envs(&self.env);
@@ -118,6 +120,7 @@ pub fn host_tests(
         .collect();
 
     let mut tests = Vec::with_capacity(wanted.len());
+    let mut doctest_builds = std::collections::BTreeSet::new();
     for h in wanted {
         let def = model
             .crates
@@ -135,31 +138,64 @@ pub fn host_tests(
         };
         let dir = resolved.project_root.join(&def.path);
         if def.cargo.as_ref().is_some_and(|c| c.doctest_lib.is_some()) {
-            let file = crate::compile::doctest::command_file(&binary);
-            let (program, args, env, unbuilt) = if file.exists() {
-                let doc = crate::compile::doctest::read_command(&binary)?;
-                (doc.program, doc.args, doc.env.into_iter().collect(), false)
+            if let Some(build) = def.cargo.as_ref().and_then(|c| c.build) {
+                if doctest_builds.insert(build) {
+                    let cmd = crate::cargo_backend::doctest_command(ctx, model, resolved, build);
+                    let packages = model.cargo_builds[build]
+                        .roots
+                        .iter()
+                        .map(|r| r.package.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tests.push(HostTest {
+                        driver: HostTestDriver::Cargo,
+                        package: packages,
+                        source: "doctests".into(),
+                        program: cmd.get_program().into(),
+                        args: cmd.get_args().map(OsString::from).collect(),
+                        dir: cmd.get_current_dir().unwrap_or(&dir).into(),
+                        env: cmd
+                            .get_envs()
+                            .filter_map(|(k, v)| v.map(|v| (k.into(), v.into())))
+                            .collect(),
+                        doctest: true,
+                        unbuilt: false,
+                    });
+                }
             } else {
-                (file, Vec::new(), BTreeMap::new(), true)
-            };
-            tests.push(HostTest {
-                package: package.clone(),
-                source: "doctests".into(),
-                program,
-                args,
-                dir: dir.clone(),
-                env,
-                doctest: true,
-                unbuilt,
-            });
+                let file = crate::compile::doctest::command_file(&binary);
+                let (program, args, env, unbuilt) = if file.exists() {
+                    let doc = crate::compile::doctest::read_command(&binary)?;
+                    (doc.program, doc.args, doc.env.into_iter().collect(), false)
+                } else {
+                    (file, Vec::new(), BTreeMap::new(), true)
+                };
+                tests.push(HostTest {
+                    driver: HostTestDriver::Rustdoc,
+                    package: package.clone(),
+                    source: "doctests".into(),
+                    program,
+                    args,
+                    dir: dir.clone(),
+                    env,
+                    doctest: true,
+                    unbuilt,
+                });
+            }
+        }
+        let mut env: BTreeMap<OsString, OsString> =
+            env.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        if def.cargo.as_ref().is_some_and(|c| c.build.is_some()) {
+            env.extend(crate::cargo_backend::test_env(&binary)?);
         }
         tests.push(HostTest {
+            driver: HostTestDriver::Harness,
             package,
             source: def.root.clone().unwrap_or_default(),
             program: binary,
             args: Vec::new(),
             dir,
-            env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            env,
             doctest: false,
             unbuilt: false,
         });
@@ -168,9 +204,9 @@ pub fn host_tests(
     for t in &mut tests {
         t.env.extend(extra_env.iter().cloned());
     }
-    // Doctests last within a package, as in `cargo test`.
+    // Cargo runs a feature domain's doctests together after its executables.
     tests.sort_by(|a, b| {
-        (&a.package, a.doctest, &a.source).cmp(&(&b.package, b.doctest, &b.source))
+        (a.doctest, &a.package, &a.source).cmp(&(b.doctest, &b.package, &b.source))
     });
     Ok(tests)
 }

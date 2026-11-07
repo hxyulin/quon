@@ -34,40 +34,29 @@ q.host_tests().package("acpi").package("elf");
 `.package_with_features(name, [..])` adds one with features; see
 [Features](#features).
 
-For each package, Quon builds its lib and each of its bins with
-`rustc --test` against the host's standard library, and each
-`harness = true` test in `tests/` the same way, then runs the
-executables. A target with `test = false` in `Cargo.toml` is left out,
-as `cargo test` leaves it out, so a firmware bin that only builds for
-its board can say so. A lib or bin under test cannot set
-`harness = false`. The package must compile for the
-host. A `#![no_std]` crate usually needs `#![cfg_attr(not(test),
-no_std)]` so its tests can use `std`. A package does not need a
-`Package` declaration to have host tests.
+For compatible packages, Cargo builds the host test executables with
+`cargo test --no-run`. Quon then runs each executable from its package's
+directory and reports its result. Targets with `test = false` stay out,
+so a firmware bin can disable its host tests. The package must compile
+for the host. A package does not need a `Package` declaration to have
+host tests.
 
-Host tests resolve like `cargo test -p <package>` on the host:
+Host tests resolve separately from firmware, build scripts and proc
+macros. Ordinary packages resolve together, including their dev-dependencies
+and default features. Each explicit feature selection resolves on its own.
+Optimisation and debug settings come from the active Quon profile.
+The package's firmware linker script, compiler flags and config injection
+do not apply to its host tests.
 
-- The package's dev-dependencies apply, with its default features.
-- Feature sets are separate from the kernel's and from those of build
-  scripts and proc macros, so a feature the kernel or a
-  build-dependency turns on does not reach the tests.
-- Copies of crates built for the host tests take the suffix
-  `@host-test` in the build output. The lib's unit-test executable
-  takes `@test`, as in `calc@test`, and a bin's takes `@bin-test`.
-- When the package has tests in `tests/`, its bins build too, and those
-  tests get each bin's path as `CARGO_BIN_EXE_<name>` and a scratch
-  directory, `build/tmp`, as `CARGO_TARGET_TMPDIR`.
+Cargo supplies compile-time `CARGO_BIN_EXE_<name>` and `CARGO_TARGET_TMPDIR`
+values for integration tests. Runtime environments include package metadata,
+build-script environment values and library search paths. Names in Quon's
+output retain the `@host-test`, `@test` and `@bin-test` suffixes.
 
-The package's `quon.rs` settings (linker script, rustc flags and
-`cfg` flags) and the config crate do not apply, since they describe
-the kernel target.
-Optimisation and debug info come from the active profile. Build
-scripts run, as under Cargo.
-
-Each executable runs from its package's directory, with the
-`CARGO_PKG_*` and `CARGO_MANIFEST_DIR` variables Cargo sets, and its
-output passes through. Quon cannot run the tests of a proc-macro
-package yet.
+Host-test selections requiring Quon's target selection, including
+feature-gated test targets, remain on the direct backend. Editable vendor
+workspaces also keep direct compilation. The direct backend retains its
+existing restrictions on proc-macro packages and custom test harnesses.
 
 ### Features
 
@@ -86,9 +75,8 @@ q.host_tests()
 
 Each package listed this way resolves on its own, as
 `cargo test -p board-a --features host` does, so its features reach no
-other host test. A dependency that two resolutions give the same
-features builds once. Copies that differ by features take a `#<n>`
-suffix in the build output, as in `hal@host-test#1`.
+other host test. These Cargo invocations use separate cache directories, so incompatible
+chip features cannot merge. Each invocation caches its dependency closure.
 
 ### Environment
 
@@ -109,26 +97,22 @@ reads variables at compile time.
 
 ### Doctests
 
-After a package's other host tests, Quon runs its doctests with
-`rustdoc --test`, from the package directory. They link the package's
-lib and its dev-dependencies, and see the same features, build-script
-output and `OUT_DIR` as the lib, as under `cargo test`. The filter goes
-to them too. A lib with `doctest = false` in its `[lib]` table gets no
-doctest run. Each doctest is named by its file relative to the package,
-as in `src/lib.rs - add (line 6)`.
+After the host test executables, Quon asks Cargo to run doctests once per
+feature domain. Ordinary packages share a command; packages with explicit
+feature selections keep separate commands. This preserves the same feature
+union as the test build. Cargo continues after a package's doctests fail. The filter
+and host-test environment also apply. Cargo supplies rustdoc's dependencies,
+build-script output and `OUT_DIR`. Doctest names are relative to the workspace,
+as in `calc/src/lib.rs - add (line 6)`.
 
-Quon runs a lib's doctests together with its unit tests, so
-`test = false` in the `[lib]` table skips the doctests too, and Quon
-warns about it. Cargo would still run them. Add `doctest = false` to
-the table to say that is intended.
+A lib with `doctest = false` gets no doctest run. Selections that disable library unit tests while retaining doctests stay
+on the direct backend, which skips those doctests and reports a warning.
+Doctests compile whenever they run, including under `--no-build`.
+`--dry-run` prints the Cargo command before the first build.
 
-rustdoc compiles and runs the doctests in one step, so they are not
-cached: every `quon test` compiles them again, as `cargo test` does.
-The build writes the rustdoc command next to the unit-test executable,
-because the command depends on build-script output. `quon test
---dry-run` therefore prints a comment line in place of the doctest
-command, and `--no-build` before any build reports the doctests as
-failed.
+For packages using direct compilation, Quon stores the rustdoc command
+beside the unit-test executable. That command is available only after a
+successful build; dry runs show its expected file path until then.
 
 ## Integration tests
 

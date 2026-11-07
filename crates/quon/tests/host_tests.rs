@@ -64,8 +64,8 @@ fn host_tests_build_and_run_on_the_host() {
         "tests::adds",
         "tests::runs_in_the_package_directory",
         "api_adds",
-        // Named relative to the package directory.
-        "src/lib.rs - add (line 6)",
+        // Cargo names doctests relative to the workspace directory.
+        "calc/src/lib.rs - add (line 6)",
     ] {
         assert!(stdout.contains(&format!("test {t} ... ok")), "{stdout}");
     }
@@ -141,9 +141,9 @@ fn dry_run_prints_each_host_test() {
         "{}",
         lines[1]
     );
-    // Nothing is built, so the doctest command is not known yet.
+    // Cargo knows the doctest command before the first build.
     assert!(
-        lines[2].starts_with("# calc (doctests): ") && lines[2].ends_with(".doctest.json"),
+        lines[2].contains("cargo test ") && lines[2].contains("--doc --no-fail-fast -- adds"),
         "{}",
         lines[2]
     );
