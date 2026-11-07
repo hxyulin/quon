@@ -30,8 +30,10 @@ pub fn config(q: &mut Quon) -> Result<()> {
     let debug = q.add(opt::bool("DEBUG").help("Enable kernel debug assertions"));
 
     // Presets bundle option values
-    q.add(Preset::new("verbose").set(&level, 5).set(&debug, true));
+    let verbose = q.add(Preset::new("verbose").set(&level, 5).set(&debug, true));
     q.add(Preset::new("quiet").set(&log, false));
+    let dev = q.profile("dev");
+    q.add(Profile::new("verbose-dev").inherits(&dev).preset(&verbose));
 
     // A `Crate` links the generated config crate.
     q.add(Crate::bin("kernel", "crates/kernel"));
@@ -85,16 +87,9 @@ Environment variables take precedence over `.quon-config`.
 
 ### Via preset (in a profile)
 
-Presets bundle multiple overrides into a named set. Apply one in a
-profile, with the `PresetRef` that `q.add(Preset::new(..))` returned:
-
-```rust,ignore
-let verbose = q.add(Preset::new("verbose").set(&level, 5).set(&debug, true));
-let dev = q.profile("dev");
-q.add(Profile::new("verbose-dev").inherits(&dev).preset(&verbose));
-```
-
-`quon build -p verbose-dev` then builds with the preset's values.
+Presets bundle multiple overrides into a named set. The configuration above
+passes the `verbose` handle to the `verbose-dev` profile's `.preset(..)`.
+`quon build -p verbose-dev` builds with that preset's values.
 
 ### Precedence order
 
@@ -102,30 +97,31 @@ From lowest to highest priority:
 
 1. `.default(value)` in `quon.rs`
 2. Preset applied by the active profile
-3. `.quon-config` file
-4. `--config-file` flag (overrides the `.quon-config` path)
-5. `QUON_*` environment variables
+3. The override file: `.quon-config`, or the file selected by `--config-file`
+4. `QUON_*` environment variables
 
 ## Using Kconfig files instead
 
-If you prefer the traditional Kconfig format, replace inline declarations with
-a `.kconfig` file:
+The optional `quon-kconfig` plugin reads Quon's brace-based `.kconfig`
+syntax. Install it alongside Quon, then replace inline declarations with a
+file. This syntax is not Linux Kconfig:
 
 ```rust,ignore
 q.include_kconfig("options.kconfig");
 ```
 
-```kconfig
+```text
 # options.kconfig
-config LOG_ENABLED
-    bool "Enable logging"
-    default y
+config LOG_ENABLED: bool {
+    default = true
+    help = "Enable logging"
+}
 
-config LOG_LEVEL
-    int "Log verbosity (0-5)"
-    default 3
-    range 0 5
-    depends on LOG_ENABLED
+config LOG_LEVEL: u32 {
+    default = 3
+    range = 0..=5
+    depends_on = LOG_ENABLED
+}
 ```
 
 Both approaches produce the same generated config crate. Use whichever fits
@@ -135,3 +131,9 @@ for larger ones with many options.
 `examples/with-config/` in the Quon repository is a runnable version of
 this project, with the kernel declared in a Cargo workspace. A
 `Package` links the config crate only with `.link_config()`.
+
+For a Cargo-owned configuration dependency, use
+[`q.cargo_workspace(".").config_source()`](../configuration/config-options.md#a-cargo-configuration-dependency)
+and a workspace library that includes `env!("QUON_CONFIG_RS")`.
+[Hadron](./fleet-and-hadron.md#hadron) uses that approach while retaining
+Quon's typed options and presets.

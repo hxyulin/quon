@@ -107,7 +107,10 @@ const BSPS: &[(&str, &str)] = &[("board-a-bsp", "cortex-m7"), ("board-b-bsp", "c
 
 for member in q.cargo_workspace(".").members() {
     if let Some(&(_, cpu)) = BSPS.iter().find(|&&(bsp, _)| member.depends_on(bsp)) {
-        let firmware = q.add(Package::new(&member.name).rustc_flag(format!("-Ctarget-cpu={cpu}")));
+        let target = Target::builtin("thumbv7em-none-eabihf")
+            .named(cpu)
+            .rustc_flag(format!("-Ctarget-cpu={cpu}"));
+        let firmware = q.add(Package::new(&member.name).target(&target));
         q.run(&firmware).name(&member.name);
     }
 }
@@ -126,6 +129,10 @@ builds. Quon runs the script on every command, so a new or edited
 `quon.rs`. A workspace Quon cannot read is a config error naming the
 call. Outside Quon, as in a unit test of the script with `Quon::new()`,
 `members()` returns an empty list and records an error.
+
+The target-level CPU flag reaches the BSP, HAL and all target dependencies.
+A package-level flag would affect only that package's own compilations.
+The [Fleet walkthrough](../cookbook/fleet-and-hadron.md#fleet) uses this pattern.
 
 A `Target` is a plain value, not an item: `Target::builtin(triple)`,
 `Target::spec(name, path)` or `Target::host()`. Quon registers it the

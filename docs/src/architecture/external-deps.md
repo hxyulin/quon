@@ -1,4 +1,4 @@
-# External Dependencies
+# External dependencies
 
 Quon is a host-side tool that orchestrates other tools — rustc,
 QEMU, OVMF firmware, the `hadris-fat` library — and parses output
@@ -10,6 +10,39 @@ breaks if they shift.
 When a new quon version drops, every entry below is a candidate
 recheck point. When something in the toolchain ecosystem changes
 incompatibly, this document is the inventory of impact sites.
+
+## Cargo commands and messages
+
+**Where:** `cargo`, `cargo_backend`, `manifest::sources` and `vendor`.
+**What we depend on:** Cargo metadata, compiler artifact messages, profile
+and target selection, source replacement configuration and build scripts.
+
+Compatible package domains delegate dependency resolution and compilation
+to Cargo. Quon uses `cargo_metadata` for workspace metadata and typed JSON
+messages. Package IDs remain opaque; source paths and target selectors
+identify the declared output in Cargo's messages. A successful exit and a
+successful `build-finished` message are required. Missing declared
+artifacts fail the job; Quon does not retry a failed Cargo build directly.
+
+Cargo owns freshness under `build/cargo/<domain-hash>/`. Quon copies its
+reported outputs to published paths and restores missing or modified
+copies even when Cargo reports its own artifact fresh. Library discovery
+handles separate `.rmeta` and linkable files instead of assuming every
+reported metadata file can be linked. A job can report the same library
+from several invocations; summary freshness covers all of them.
+
+Direct consumers of explicit host `Dependency` items wait for a Cargo job.
+It supplies transitive libraries, metadata and native search paths. The
+portable source lock is `quon.lock` version 3, including the generated
+host workspace's Cargo lock and source configuration. `quon vendor`
+prepares sources and lock data without compiling them. Older locks remain
+readable; re-vendor to add portable host pins if the generated workspace
+is unavailable.
+
+Quon's `quon-config` support library is a separate Cargo build, shared
+across projects and keyed by its sources and rustc. A project using the
+direct backend can therefore still invoke Cargo for setup or source
+lookup; direct compilation is not a promise to avoid Cargo entirely.
 
 ## rustc dep-info format
 
@@ -297,6 +330,7 @@ not move, and the pinned hash catches a tag that does.
 
 | Surface | Where | Breakage signal |
 |---|---|---|
+| Cargo metadata and artifact JSON | `cargo`, `cargo_backend`, `manifest::sources` | metadata parsing, failed Cargo job or missing declared output |
 | rustc dep-info format | `cache::depinfo` | `Error::Config` parse failure |
 | rustc unstable bootstrap | `sysroot` | sysroot build fails |
 | QEMU flags | `quon_runner_qemu::{qemu_cmd, boot_mode}` | argv golden tests diff |

@@ -182,8 +182,11 @@ SHA-256 of `Cargo.lock`. Then name the directory in `quon.rs`:
 q.cargo_workspace(".").vendored("vendor");
 ```
 
-A build then reads `vendor/<name>-<version>/`, runs no Cargo command, and
-fails if `Cargo.lock` changed since the last `quon vendor`. A `vendor/`
+A direct workspace build then reads `vendor/<name>-<version>/` without
+Cargo source lookup or compilation for those packages, and fails if
+`Cargo.lock` changed since the last `quon vendor`. Initial Quon support
+library setup and separately declared host `Dependency` jobs may still
+invoke Cargo. A `vendor/`
 directory that `quon.rs` does not name is ignored.
 
 Quon compiles registry packages with `--cap-lints allow`, as Cargo does.
@@ -233,9 +236,10 @@ not cap them.
 
 Quon runs the build scripts of workspace packages and of their registry
 dependencies, as described in [Build scripts](#build-scripts) above.
-Proc macros, build scripts and their dependencies build for the host with
-the fixed host profile. A package needed both by a proc macro and by a
-target crate builds once for each.
+For direct compilation, proc macros, build scripts and their dependencies
+build for the host with the fixed host profile. A package needed both by
+a proc macro and by a target crate builds once for each. Cargo-backed
+domains leave these builds and profile overrides to Cargo.
 
 Differences from vendored `Dependency` crates:
 

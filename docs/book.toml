@@ -1,6 +1,6 @@
 [book]
 title = "Quon"
-description = "A build system for bare-metal Rust kernels"
+description = "A Rust build system combining Cargo, custom targets, generated artifacts and runners"
 authors = ["hxyulin"]
 language = "en"
 src = "src"

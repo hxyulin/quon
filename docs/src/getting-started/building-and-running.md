@@ -9,13 +9,20 @@ your Quon project.
 quon build
 ```
 
-Compiles every crate in your project. Quon drives `rustc` directly for each
-crate, assembling per-crate flags from your `quon.rs` configuration. Builtin
+Builds the selected run entry, or all entries when no default is selected.
+Cargo compiles compatible package closures; Quon drives `rustc` directly
+for custom sysroots and settings that need the direct backend. Builtin
 targets link the toolchain's prebuilt `core`, `alloc` and `compiler_builtins`.
 Custom targets, and builtin ones declared with `.build_std()`, get a sysroot
 compiled from source.
 
-Build output goes to the `build/` directory at your project root.
+Cargo's internal cache is under `build/cargo/`. Quon publishes outputs
+under `build/cross/<target>/<profile>/` or `build/host/`, where build steps
+and runners find them. See [How Quon builds your code](../build-system/how-it-works.md).
+
+With several entries, name one explicitly, for example
+`quon build sentry-chassis`. The [Fleet and Hadron walkthrough](../cookbook/fleet-and-hadron.md)
+shows both a firmware build and a kernel with userspace and image assembly.
 
 ## Run
 
@@ -41,9 +48,10 @@ quon run -- -serial mon:stdio -d int
 quon check
 ```
 
-Performs a metadata-only check pass, similar to `cargo check`. This runs `rustc`
-with the check-only flag, catching type errors and borrow-checker issues without
-producing final artifacts. Useful for fast feedback during development.
+Performs a metadata-only pass with the selected Cargo or direct backend,
+including test targets. It checks types without linking final executables
+or assembling images. Host build scripts and proc macros still need
+executable code to do their work.
 
 ## Clippy
 
@@ -51,8 +59,9 @@ producing final artifacts. Useful for fast feedback during development.
 quon clippy
 ```
 
-Runs `clippy-driver` on your crates, applying the same flag assembly and sysroot
-that `quon build` uses. Requires the `clippy` component in your Rust toolchain.
+Uses Cargo's Clippy integration or direct `clippy-driver` invocations with
+the project's target and profile settings. Requires the `clippy` component.
+Build steps, ESP assembly and runners do not execute during linting.
 
 ## Format
 
@@ -98,7 +107,7 @@ These flags apply to most commands:
 |------|-------------|
 | `-p <profile>` | Select a build profile (e.g., `-p release`). Defaults to the profile `q.default_profile` names, else `dev`. |
 | `-r` | Select the `release` profile. Shorthand for `-p release`. |
-| `-t <triple>` | Override the target triple for this invocation. |
+| `-t <target>` | Select a declared Quon target name, which can differ from its triple. |
 | `-j <N>` | Set the number of parallel jobs (e.g., `-j 4`). |
 
 ### Example: release build

@@ -25,10 +25,10 @@ against the values in the node's fingerprint record. If both match, the file
 is considered fresh. This check is nearly free -- it requires only a
 `stat()` call per file.
 
-### Slow path: SHA-256
+### Slow path: BLAKE3
 
 When the mtime differs but the file might not have actually changed, Quon
-falls back to comparing SHA-256 content hashes. This happens in situations
+falls back to comparing BLAKE3 content hashes. This happens in situations
 like:
 
 - `git checkout` or `git rebase` that updates mtimes without changing
@@ -74,7 +74,7 @@ node (one per entry for an ESP). A node writes its record as soon as it
 finishes, so a failed build keeps the records of everything that did
 compile. A record holds:
 
-- Input paths with their mtime, size and SHA-256 hash
+- Input paths with their mtime, size and BLAKE3 hash
 - The hash of the command and of the toolchain
 - The environment variables the run read, with their values
 - The output paths
@@ -89,6 +89,7 @@ See [cache architecture](../architecture/cache.md) for the exact rule.
 
 ```
 build/
+  cargo/<domain-hash>/        # Cargo's internal build and fingerprint cache
   sysroot/<target>/           # Custom sysroot (shared across profiles)
   generated/<project>_config/ # Generated config crate sources
   cross/<target>/<profile>/
@@ -124,7 +125,8 @@ Cargo's dependencies while preserving each configuration's published files.
 Key layout decisions:
 
 - The **sysroot** is shared across profiles and drivers (build, check,
-  clippy). Compiling it once per target triple is sufficient.
+  clippy). It is keyed by the Quon target name, whose triple, spec and flags
+  determine its inputs. Two named targets with one triple keep separate sysroots.
 - **Cross-compiled artifacts** are separated by target and profile. A
   debug build and a release build never share artifacts.
 - The **`tool/`** subdirectories ensure that `check` and `clippy` outputs

@@ -66,6 +66,17 @@ q.run(&mkimage);
 
 A `.raw_binary()` package needs a bin target in its `Cargo.toml`.
 
+Compatible packages use Cargo to compile their dependency closure. Settings
+such as `.link_config()`, custom sysroots or per-package library flags
+select the direct backend. Put a CPU or code-model flag on `Target` when
+dependencies need it too. For integration images, Cargo build-script link
+arguments can cover both test images and the normal binaries Cargo builds
+implicitly. See [Backend selection](../build-system/how-it-works.md#backend-selection).
+
+`q.cargo_workspace(".").config_source()` supplies resolved constants to an
+ordinary workspace dependency, keeping that dependency visible to Cargo.
+See [Config options](./config-options.md#a-cargo-configuration-dependency).
+
 ## Crates
 
 ```rust,ignore

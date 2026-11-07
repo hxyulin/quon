@@ -52,8 +52,10 @@ let custom = Target::spec("my-custom-target", "targets/my-custom-target.json");
 ```
 
 `q.default_target(&t)` sets the target for every package and crate
-that names none. Quon compiles a separate sysroot for each target in
-use. All profiles build for one target; see
+that names none. Targets with prebuilt libraries use the toolchain's
+sysroot; custom targets and `.build_std()` get a sysroot per Quon target
+name. A profile has a primary target and can also build dependencies and
+artifacts for other targets; see
 [The target profiles build for](./configuration/projects-targets-profiles.md#the-target-profiles-build-for).
 
 ## Where are build artifacts?
@@ -62,7 +64,9 @@ In the `build/` directory under your project root:
 
 | Path | Contents |
 |------|----------|
+| `build/cargo/<domain-hash>/` | Cargo's internal cache for a target and feature domain |
 | `build/cross/<target>/<profile>/deps/` | Compiled crate outputs |
+| `build/cross/<target>/<profile>/final/` | Published executables under their plain names |
 | `build/sysroot/<target>/` | Custom sysroot (`core`, `alloc`, `compiler_builtins`) |
 | `build/tool/check/` | `quon check` output |
 | `build/tool/clippy/` | `quon clippy` output |
@@ -70,8 +74,10 @@ In the `build/` directory under your project root:
 ## How do I use Quon with an existing project?
 
 Run `quon init` in the directory with the root `Cargo.toml`. It
-writes a `quon.rs` from the manifests and toolchain files: a host
-build when no target is set, a kernel build otherwise. See
+writes a `quon.rs` from Cargo metadata. An explicit `--target` or a
+single Cargo `build.target` selects the build target. Installed targets
+remain hints, and uncertain firmware assignments become TODOs. Boot
+templates require an explicit bootloader request. See
 [Generating quon.rs](./getting-started/init.md). Quon needs no
 changes to your Rust source code.
 
@@ -88,7 +94,7 @@ Quon is a single binary. Install it in CI the same way as locally:
 
 ```sh
 cargo install --path crates/quon
-quon build -j 1    # Deterministic single-threaded for reproducibility
+quon build -j 1    # Serial Quon scheduling for easier diagnosis
 ```
 
 Useful CI checks:
@@ -105,7 +111,9 @@ quon vendor           # Populate ./vendor/ and write quon.lock
 ```
 
 Commit both `vendor/` and `quon.lock` to version control. Subsequent builds
-auto-detect vendored crates. Use `quon vendor --check` in CI to ensure the
+use vendored sources for explicit `Dependency` declarations. For workspace
+packages, opt in with `q.cargo_workspace(".").vendored("vendor")`.
+Use `quon vendor --check` in CI to ensure the
 vendor tree stays in sync. See [Dependencies](./configuration/dependencies.md)
 for details.
 
@@ -121,7 +129,7 @@ This starts QEMU with a GDB server, halted at the first instruction. Connect
 from another terminal:
 
 ```sh
-gdb -ex "target remote :1234" build/cross/<target>/<profile>/deps/kernel
+gdb -ex "target remote :1234" build/cross/<target>/<profile>/final/kernel
 ```
 
 ## How do I pass extra flags to QEMU?
@@ -140,4 +148,6 @@ Use the `--verbose` flag:
 quon build --verbose
 ```
 
-This prints each `rustc` invocation with its full argument list.
+For Cargo builds, this prints the Cargo command and asks Cargo for its
+verbose compiler output. For direct builds, it prints freshness decisions
+and includes the full rustc command when compilation fails.

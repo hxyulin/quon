@@ -54,6 +54,9 @@ The generated `rust-project.json` contains:
 - **The auto-generated config crate** -- if it has not been built yet, `quon
   configure` writes a stub `lib.rs` so the language server can at least parse
   the dependency graph
+- **Cargo configuration sources**: `.config_source()` writes the resolved
+  constants during `quon configure`, sets `QUON_CONFIG_RS` in each crate's
+  analyzer environment and includes the generated source directory.
 
 ## Proc macros and build scripts need one build
 
@@ -91,12 +94,15 @@ instructions.
 so the proc-macro dylibs exist, then re-run `quon configure` and restart the
 language server.
 
-**rust-analyzer shows "failed to find sysroot"** -- Run `quon build` at least
-once so the sysroot is compiled, then re-run `quon configure`.
+**rust-analyzer shows "failed to find sysroot"** -- Install the declared
+builtin target and `rust-src`. A custom target or `.build_std()` also needs
+one `quon build` to compile its sysroot. Then re-run `quon configure`.
 
 **Completions are missing for config constants** -- The config crate is
-generated during `quon build`. After building, re-run `quon configure` and
-restart the language server.
+injected by `.link_config()` is generated during `quon build`. After
+building, re-run `quon configure`. With `.config_source()`, configuration
+source generation happens during configure itself; reconfigure with the
+intended profile and overrides, then restart the language server.
 
 **Changes to `quon.rs` are not reflected** -- `rust-project.json` is a
 snapshot. Re-run `quon configure` after editing the build script, then restart

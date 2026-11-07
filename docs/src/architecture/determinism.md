@@ -1,9 +1,9 @@
 # Determinism
 
 Quon's correctness model is reproducibility-first: a given
-`quon.rs` plus source tree must always produce byte-identical
-artefacts. This is more than a quality-of-life nicety — the build
-cache hashes the rustc argv on every compile, and the argv is built
+`quon.rs`, source tree, lockfiles, toolchain, paths and compiler
+environment should select the same compilation inputs. Direct compilation
+hashes the rustc argv on every compile, and the argv is built
 from in-memory data structures iterated at compile time. The instant
 any of those iterations becomes nondeterministic, the cache key
 becomes unstable and incremental builds fall apart.
@@ -38,9 +38,11 @@ Every load-bearing collection in the build pipeline is a `BTree*`:
   `--extern` flags are pushed in iteration order; the `BTreeMap` key
   is `Handle<CrateDef>` (a monotonically assigned integer), so the
   resulting argv is identical across runs on any machine.
-- **Cache manifest** (`cache::manifest`). Source-file fingerprints
-  use `BTreeMap<PathBuf, FileFingerprint>` so JSON serialisation is
-  byte-stable.
+- **Fingerprint records** (`cache::store`). Declared and discovered file
+  stamps use ordered maps, so record serialization is stable.
+- **Cargo domains** (`cargo_backend`). Target names, root selections and
+  features have stable order. Cargo owns the compilation order and
+  fingerprints inside its dependency closures.
 - **DAG ready set** (`scheduler::worker`). At `-j1`, the ready set
   is a `BTreeSet<NodeId>`; the smallest ready node is popped each
   step, so dispatch order is fully deterministic — it always
@@ -73,7 +75,8 @@ violation site (the type declaration itself) — leave it inline.
 
 ## Cache-key stability
 
-The rustc argv is the cache key. Determinism of the argv comes from
+The direct compiler's command hash covers its program, argv, environment
+and working directory. Determinism of the argv comes from
 two layers:
 
 1. **Stable iteration over `BTreeMap`.** `--extern` flags, `--cfg`
@@ -89,27 +92,30 @@ appending it to the canonical order *and* sourcing its values from a
 
 ## Multi-threaded builds (`-j > 1`)
 
-Determinism guarantees relax under parallelism but never break:
+Scheduling order and compilation inputs are separate:
 
 - **Per-job output is atomic.** Each worker writes into its own
   `Vec<u8>` for stdout and stderr; the main thread drains buffers to
   the sink in completion order. You never see rustc output from
   crate A interrupting crate B.
-- **Job *completion* order is not deterministic.** The order in
-  which jobs finish depends on rustc timing. The artefact set is
-  still byte-identical (same compiles, same argvs, same outputs);
-  only the surrounding console interleaving varies.
-- **`-j1` is fully deterministic.** Dispatch order, output order,
-  artefact bytes — all reproducible run-to-run. `quon build -j1`
-  is the recommended mode for CI artefact hashing or any context
-  where reproducibility is asserted.
+- **Job completion order varies.** Compiler timing affects console order,
+  while Quon keeps target assignments, feature selections and generated
+  inputs stable. Cargo controls the scheduling of its own builds.
+- **`-j1` serializes Quon's dispatch.** It helps diagnose ordering problems;
+  it does not make arbitrary Cargo build scripts or external tools
+  reproducible. Such tools can read the clock, environment or filesystem.
 
 ## Generated artefacts
 
 Code generators (e.g. the `<project>_config` crate writer in
 `generated::config_crate`) iterate config options in sorted key
 order so the generated source is stable. The
-`generate_source_is_deterministic` test pins this.
+source-rendering tests check its ordering and identifier handling.
+
+With `.config_source()`, identical constants share a generated source path.
+Different constants have different paths and also distinguish Quon's
+published artifact identities, so configurations can coexist under one
+profile. Cargo tracks `env!("QUON_CONFIG_RS")` and the included file.
 
 The same applies to anything that writes a file derived from the
 build model: iterate the model with sorted iteration, and the file
@@ -136,14 +142,21 @@ contents will be reproducible.
 ## Verifying determinism
 
 ```sh
-quon build -j1                      # first run
-sha256sum target/quon/**/*.rlib > a # capture
+quon build -j1
+python3 - <<'PY' > /tmp/quon-before.sha256
+from pathlib import Path
+import hashlib
+for path in sorted(Path("build/cross").glob("*/*/final/*")):
+    if path.is_file():
+        print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
+PY
 quon clean
-quon build -j1                      # second run
-sha256sum target/quon/**/*.rlib > b
-diff a b                             # must be empty
+quon build -j1
+# Repeat the hashing block into /tmp/quon-after.sha256, then compare:
+diff /tmp/quon-before.sha256 /tmp/quon-after.sha256
 ```
 
-A failing diff means determinism has broken somewhere. Bisect by
-`HashMap`/`HashSet` introduction or by changes to flag-assembly
-order.
+Compare the intended final artifacts at the same checkout path with the
+same toolchain and environment. Differences can come from external tools
+or embedded timestamps as well as Quon's ordering. Inspect the differing
+artifact and its inputs before attributing the change to scheduling.

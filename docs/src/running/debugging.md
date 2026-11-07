@@ -22,7 +22,7 @@ any code.
 In a separate terminal, start GDB with your kernel's ELF binary:
 
 ```sh
-gdb build/cross/<target>/<profile>/deps/kernel
+gdb build/cross/<target>/<profile>/final/kernel
 ```
 
 Then connect to the QEMU GDB server:
@@ -34,7 +34,9 @@ Then connect to the QEMU GDB server:
 ```
 
 Replace the path with the actual location of your kernel binary. Crate
-artifacts live under `build/cross/<target>/<profile>/deps/`.
+published executables live under `build/cross/<target>/<profile>/final/`.
+Named targets use their Quon name, such as Hadron's `kernel`, rather than
+the triple in that path.
 
 ## Tips
 

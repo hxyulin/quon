@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added (Cargo compilation and configuration)
+
+- Compatible package and host-test domains compile through Cargo. Quon
+  reads typed artifact messages and publishes their named outputs directly
+  from Cargo jobs. Custom sysroots and settings Cargo cannot safely
+  express retain direct compilation.
+- Workspace Cargo profiles supply the baseline; explicit Quon overrides,
+  including inherited ones, win. Cargo preserves its package and build
+  overrides. Direct compilation reads the supported common profile fields.
+- `q.cargo_workspace(".").config_source()` exposes resolved constants as
+  `QUON_CONFIG_RS` for an ordinary workspace library. Both backends and
+  rust-analyzer receive the source. Configuration variants keep separate
+  generated sources and published artifacts, even under one profile.
+- Cargo can compile cross-target `harness = false` integration images.
+  Quon packages and runs them with the configured runner. Per-package
+  flags that cannot cover Cargo's implicit binaries retain the direct path.
+
+### Changed (configuration frontend and vendoring)
+
+- The file-based frontend is the optional `quon-kconfig` executable.
+  `q.include_kconfig(...)` invokes it through the configuration frontend
+  protocol; inline typed options need no frontend executable.
+- `quon vendor` prepares sources without compiling Rust. `quon.lock`
+  version 3 stores portable host source pins instead of compiled artifact
+  paths. Explicit host dependencies compile as Cargo jobs during builds.
+
+### Fixed (init and doctests)
+
+- `quon init` uses Cargo metadata without resolving dependencies. Installed
+  targets remain hints; explicit targets or one Cargo `build.target`
+  select the build target. Identifiable host tools keep host assignments,
+  and uncertain firmware targets become TODOs. QEMU setup requires an
+  explicit bootloader request.
+- Host groups that mix enabled and disabled doctests use direct
+  compilation, preserving their feature union without forcing disabled
+  doctests through Cargo's explicit `--doc` mode.
+
 ### Changed (`quon.rs` API)
 
 - **`quon.rs` fills in a `Quon` instead of a `Config`.** The script is
@@ -42,8 +79,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dependency through `Cargo.lock` to the locked commit's checkout,
   found with `cargo metadata` like registry sources. A repository's
   `xtask` that depends on a git crate can now be a host test, so
-  `quon test` and `quon clippy` cover it. A build from a vendor
-  directory still reports git dependencies.
+  `quon test` and `quon clippy` cover it. The direct workspace
+  `.vendored(...)` reader still reports git dependencies; explicit host
+  `Dependency` declarations can use Cargo's pinned vendored git sources.
 
 ### Added (`quon explain copies`)
 

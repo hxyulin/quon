@@ -7,8 +7,9 @@ Quon runs in two concurrent dimensions:
   editor-on-save, a terminal rebuild, and a CI pre-commit hook can
   all hit the same project simultaneously.
 - **In-process.** A single `quon build -j>1` runs many rustc
-  invocations in parallel, each checking and writing its own
-  fingerprint records.
+  invocations in parallel for direct units. A Cargo job reserves the
+  worker pool and receives the full job budget for Cargo's own scheduler.
+  The schedulers therefore do not each start a full set of compilers at once.
 
 Each dimension uses a different mechanism. Together they keep the
 records consistent and per-node helpers free of shared mutable state.
@@ -101,6 +102,11 @@ struct NodeResult {
 
 enum NodeData {
     None,
+    Cargo {
+        outputs: BTreeMap<String, (Option<PathBuf>, bool)>,
+        libraries: CargoLibraries,
+        identities: BTreeMap<String, BTreeSet<String>>,
+    },
     BuildScript(Arc<BuildScriptOutput>), // a RunBuildScript node's parsed output
     LinkSearch(Arc<[String]>),           // link-search paths of a unit's closure
 }
@@ -114,6 +120,18 @@ direct deps' sets, then its own run's), so a dependent reads one slot
 per direct dep instead of walking the graph. A run's output is also
 kept in its fingerprint record, so a cache hit restores it without
 running the script.
+
+`Cargo` stores all named outputs of one Cargo job. Each output's consumers
+depend on that job directly and select the named artifact through
+`ResultView`; there is no forwarding compile node. Dependency jobs also
+supply transitive library files and native search paths for direct
+consumers. Cargo's artifact identities let the summary count shared and
+duplicated crates without resolving Cargo's graph again.
+
+With several run entries, Quon merges their DAGs into one schedule. Nodes
+that write the same cache location run in one group, sequentially, so
+shared work can become fresh without racing over outputs. Cargo jobs stay
+exclusive within that merged schedule too.
 
 ### Dispatch protocol
 

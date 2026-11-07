@@ -3,8 +3,10 @@
 Quon no longer reads `quon.rhai`. A project describes its build in
 `quon.rs`, a typed Rust build script that imports the
 [`quon-config`](https://docs.rs/quon-config) crate. This guide covers
-the mechanical translation. For the rationale, see the
-[restructure spec](https://github.com/hxyulin/quon/blob/main/docs/superpowers/specs/2026-05-01-quon-restructure-spec.md#d1-replace-rhai-with-a-typed-rust-build-script).
+the mechanical translation. See the current
+[`quon.rs` guide](../configuration/quon-rs.md) for the typed API and
+[backend selection](../build-system/how-it-works.md#backend-selection)
+for Cargo and direct compilation.
 
 ## Quick reference
 

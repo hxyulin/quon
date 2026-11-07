@@ -29,7 +29,7 @@ pub fn config(q: &mut Quon) -> Result<()> {
     q.project("my-kernel", "0.1.0");
     q.default_target(&Target::builtin("x86_64-unknown-none"));
 
-    q.add(Crate::bin("kernel", "crates/kernel").linker_script("crates/kernel/kernel.ld"));
+    let kernel = q.add(Crate::bin("kernel", "crates/kernel").linker_script("crates/kernel/kernel.ld"));
 
     Ok(())
 }
@@ -58,11 +58,10 @@ them. They build for the kernel's target.
 ## Adding QEMU configuration
 
 To launch your kernel in QEMU with `quon run`, declare a QEMU runner
-and name the kernel as the run entry:
+and name the existing `kernel` handle as the run entry. Add this before
+`Ok(())` in the function above:
 
 ```rust,ignore
-let kernel = q.add(Crate::bin("kernel", "crates/kernel").linker_script("crates/kernel/kernel.ld"));
-
 let qemu = q.add(
     Qemu::new("qemu-system-x86_64")
         .machine("q35")

@@ -44,11 +44,14 @@ build/sysroot/<target>/
 
 The sysroot is rebuilt when any of the following conditions are met:
 
-- **First build** for a given target triple.
+- **First build** for a Quon target that requests a custom sysroot.
 - **Rust toolchain change** -- detected by comparing the `rustc` binary's
   modification time against the cached value.
-- **Missing or corrupted sysroot directory** -- if the directory does not
+- **Missing sysroot artifacts** -- if the directory does not
   exist or is incomplete, Quon rebuilds it from scratch.
+- **Target settings change** -- the target flags, panic strategy, custom
+  spec and `rust-src` location participate in the sysroot's command and
+  declared-input checks.
 
 In all other cases, the existing sysroot is reused.
 
@@ -75,7 +78,10 @@ it aggressively to avoid repeating this work.
 
 The sysroot is **shared across profiles** (debug, release, test, etc.)
 and **shared across drivers** (build, check, clippy). There is one sysroot
-per target triple, not one per profile.
+per Quon target name, not one per profile. Named targets using the same
+triple can carry different flags, so they keep separate sysroots. Builtin
+targets without `.build_std()` use the toolchain's prebuilt libraries and
+have no Quon-built sysroot directory.
 
 ### Cleaning
 

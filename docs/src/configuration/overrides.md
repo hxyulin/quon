@@ -1,11 +1,12 @@
 # Configuration overrides
 
-Config option values are resolved through a three-layer precedence system.
+Config option values are resolved through four layers.
 From highest to lowest priority:
 
 1. **`QUON_*` environment variables** (highest priority)
-2. **`.quon-config` file** (per-developer overrides)
-3. **`quon.rs` defaults** (lowest priority)
+2. **The override file**, `.quon-config` unless `--config-file` names another
+3. **The active profile's preset**
+4. **`quon.rs` option defaults** (lowest priority)
 
 This design lets the `quon.rs` file declare sensible defaults, individual
 developers can override them locally without modifying the checked-in config,

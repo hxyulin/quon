@@ -13,8 +13,11 @@
 - **Optional Rust components:** `clippy` (for `quon clippy`), `rustfmt` (for
   `quon fmt`), and `rust-analyzer` (for IDE integration via
   `quon configure`).
-- **QEMU** -- only needed if you want to use `quon run`. Not required for
-  building alone.
+- **QEMU** -- needed for QEMU runners. Host binaries and command runners
+  do not need it, and compiling alone does not start it.
+- **curl** -- needed when the build declares a download, such as Limine.
+- **quon-kconfig** -- needed for `q.include_kconfig(...)`. Install it
+  alongside the CLI, or set `QUON_KCONFIG` to its executable path.
 - **OVMF firmware** -- only needed for UEFI boot. If you are targeting BIOS or
   a non-UEFI boot protocol, you can skip this.
 
@@ -28,7 +31,7 @@ cd quon
 cargo install --path crates/quon
 ```
 
-The repository's `rust-toolchain.toml` pins the nightly toolchain used
+The repository's `rust-toolchain.toml` selects the nightly channel used
 to develop Quon, so `cargo install` inside the clone uses it. Quon
 itself builds on stable too.
 
@@ -38,6 +41,12 @@ straight from Git works too:
 
 ```sh
 cargo install --git https://github.com/hxyulin/quon.git quon
+```
+
+Projects using the file-based configuration frontend also need:
+
+```sh
+cargo install --git https://github.com/hxyulin/quon.git quon-kconfig
 ```
 
 Verify the installation:
@@ -65,8 +74,8 @@ rustup component list --installed | grep rust-src
 Install QEMU through your system package manager:
 
 ```sh
-# macOS
-brew install qemu
+# Nix, including macOS with nix-darwin
+nix shell nixpkgs#qemu
 
 # Ubuntu / Debian
 sudo apt install qemu-system-x86 qemu-system-aarch64
@@ -75,6 +84,7 @@ sudo apt install qemu-system-x86 qemu-system-aarch64
 sudo pacman -S qemu-full
 ```
 
-For UEFI boot, you will also need OVMF firmware. On most Linux distributions
-it is available as the `ovmf` or `edk2-ovmf` package. On macOS, OVMF can be
-obtained via Homebrew or built from source.
+Quon checks for firmware shipped beside the QEMU executable, including the
+Nix QEMU package. Otherwise install the distribution's `ovmf` or
+`edk2-ovmf` package, or set `OVMF_CODE` and `OVMF_VARS` to your firmware
+files. See [UEFI boot](../running/uefi-boot.md).

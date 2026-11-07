@@ -7,7 +7,7 @@
 git clone https://github.com/hxyulin/quon.git
 cd quon
 
-# The nightly toolchain + components are pinned in rust-toolchain.toml —
+# The nightly channel and components are declared in rust-toolchain.toml.
 # rustup will install them automatically on the first cargo invocation.
 
 # Run the test suite
@@ -50,11 +50,11 @@ Tests that spawn rustc are `#[ignore]`d, so `cargo test --workspace`
 finishes in seconds. `-- --include-ignored` runs them too and needs the
 `rust-src` component. `cargo test` runs one test binary at a time, so
 the end-to-end binaries wait on each other; `cargo nextest run` runs
-every test as its own process and takes about half as long. Most of them copy a prebuilt sysroot into their
-fixture instead of building `core`, `compiler_builtins` and `alloc`
-each time (see `crates/quon-core/src/testing.rs`). The prebuilt
-sysroots live in `$TMPDIR/quon-test-sysroots/`, about 120 MB per target
-and toolchain; delete the directory to reclaim the space.
+every test as its own process. Builtin targets normally use the toolchain's
+prebuilt libraries. Tests that need a custom sysroot copy a cached seed
+instead of building `core`, `compiler_builtins` and `alloc` each time (see
+`crates/quon-core/src/testing.rs`). Seeds live in
+`$TMPDIR/quon-test-sysroots/`, about 120 MB per target and toolchain.
 
 ## Pull requests
 

@@ -100,7 +100,7 @@ with a `PT_DYNAMIC` segment.
 |---|---|
 | `--target <TRIPLE>` | Target triple or `.json` spec. Repeat it for more targets; the first is the default for assigned cross packages. |
 | `--kernel <PACKAGE>` | The workspace member that holds the kernel. |
-| `--bootloader limine\|uefi\|none` | `limine`: Limine boots the kernel from an ESP over UEFI. `uefi`: the kernel is a UEFI application at `EFI/BOOT/BOOTX64.EFI`. `none` (default): build config only, with the QEMU section commented out. |
+| `--bootloader limine\|uefi\|none` | `limine`: Limine boots the kernel from an ESP over UEFI. `uefi`: the kernel is a UEFI application at `EFI/BOOT/BOOTX64.EFI`. `none` (default): build config only, without a QEMU runner. |
 | `--limine <VERSION>` | Pin this Limine release. Implies `--bootloader limine`. |
 | `--force` | Overwrite an existing `quon.rs`. |
 | `--dry-run` | Print the file to stdout instead of writing it. |

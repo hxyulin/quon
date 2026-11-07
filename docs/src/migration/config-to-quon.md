@@ -147,6 +147,8 @@ pub fn config(q: &mut Quon) -> Result<()> {
   Otherwise the script fails with an error that lists the targets.
 - A profile that inherits takes its target, run binary and runner from
   the root of its chain.
-- `release` is now built in: inherits `dev`, opt-level 3, no debug
-  info. Declare `Profile::release()` with changes, or a profile named
-  `release`, to replace it.
+- `release` is built in and selects Cargo's release baseline, while
+  inheriting explicit Quon settings from `dev`. Workspace profile tables
+  supply the baseline; explicit Quon overrides win. Declare
+  `Profile::release()` with changes, or a profile named `release`, to
+  replace it. See [Profiles](../configuration/projects-targets-profiles.md#profiles).

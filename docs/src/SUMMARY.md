@@ -45,6 +45,7 @@
 
 # Cookbook
 
+- [Building Fleet and Hadron](./cookbook/fleet-and-hadron.md)
 - [Minimal kernel](./cookbook/minimal-kernel.md)
 - [Kernel with config options](./cookbook/config-options.md)
 - [UEFI bootloader and kernel](./cookbook/uefi-bootloader.md)

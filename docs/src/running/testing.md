@@ -57,6 +57,9 @@ Host-test selections requiring Quon's target selection, including
 feature-gated test targets, remain on the direct backend. Editable vendor
 workspaces also keep direct compilation. The direct backend retains its
 existing restrictions on proc-macro packages and custom test harnesses.
+Groups mixing libraries with enabled and disabled doctests also stay direct.
+Cargo's explicit `--doc` would force the disabled doctests; dropping those
+packages from the command would change the group's feature unification.
 
 ### Features
 
@@ -105,7 +108,10 @@ and host-test environment also apply. Cargo supplies rustdoc's dependencies,
 build-script output and `OUT_DIR`. Doctest names are relative to the workspace,
 as in `calc/src/lib.rs - add (line 6)`.
 
-A lib with `doctest = false` gets no doctest run. Selections that disable library unit tests while retaining doctests stay
+A lib with `doctest = false` gets no doctest run. Compatible groups whose
+libraries all enable doctests use the grouped Cargo command; mixed groups
+use direct rustdoc commands for the enabled libraries. Selections that
+disable library unit tests while retaining doctests stay
 on the direct backend, which skips those doctests and reports a warning.
 Doctests compile whenever they run, including under `--no-build`.
 `--dry-run` prints the Cargo command before the first build.
@@ -162,17 +168,22 @@ ktest = { path = "../ktest" }
 
 Quon resolves features the way `cargo build` and `cargo test` do:
 
-- The kernel's resolve ignores dev-dependencies, so the kernel binary is
-  the same whether or not tests or dev-dependencies are declared.
+- A normal `quon build` ignores dev-dependencies.
 - The tests' resolve adds the dev-dependencies of the packages that
   have tests, and their features unify with the normal dependencies'.
 
-When a dev-dependency turns on a feature of a crate the kernel also
+In direct compilation, when a dev-dependency turns on a feature of a crate the kernel also
 uses, that crate builds twice: once for the kernel and once, with the
 extra feature, for the tests. The second copy takes the suffix
 `@test-pass` in the build output, as does each crate that depends on
 it, such as the package's lib. Crates the dev-dependencies leave
 unchanged build once.
+
+Cargo manages those dependency variants inside its own cache. Its test
+build can also compile normal binaries with the test build's feature
+union. A later normal `quon build` asks Cargo for the non-test closure
+again. Cargo-owned intermediate crates do not use Quon's `@test-pass`
+names.
 
 Only the dev-dependencies of a package declared with `Package::new(..)`
 apply. Those of its dependencies never do, as in Cargo.

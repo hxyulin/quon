@@ -1,4 +1,8 @@
-# Build Cache
+# Build cache
+
+Cargo jobs use Cargo's cache and run on every build. Quon restores missing
+or modified published copies from Cargo's reported artifacts. The rules
+below describe direct compilation and Quon's own generated artifacts.
 
 Every node that can skip its work (sysroot, sysroot crate, config
 crate, build unit, build-script run, ESP entry, image, build step) proves it is fresh
@@ -38,8 +42,8 @@ pub struct FreshnessQuery<'a> {
   place under the same file names.
 - **`declared`** are inputs known before the run: every dependency
   file rustc may load (the files passed with `--extern`, including the
-  config crate and cargo-built prebuilt artifacts, the outputs of every
-  unit and prebuilt artifact reachable through them, and a custom
+  config crate and libraries published by Cargo dependency jobs, the outputs
+  of every unit reachable through them, and a custom
   sysroot's rlibs), `artifact_env` artifacts, the linker
   script and custom target spec, the generated config-crate source, the
   rustc binary for the sysroot, an image's entry files, a build step's
@@ -52,9 +56,10 @@ Discovered inputs are not in the query. They come from the record: the
 previous run's depfile (the source files rustc read) and its
 `# env-dep:` lines. Quon does not pass `-Zbinary-dep-depinfo`, which
 would also list the crate files rustc loaded: it declares those itself,
-as Cargo does, so builds work on stable rustc. A cargo-built prebuilt's
-own deps are not in the unit graph, but a change there rebuilds the
-prebuilt, whose rlib records their crate hashes and so changes too. A fresh check therefore reads one record file and stats the
+as Cargo does, so builds work on stable rustc. A Cargo dependency job also
+reports its transitive libraries, metadata and native library inputs.
+Direct consumers fingerprint those exact files and inherit the job's
+library search paths. A fresh check reads one record file and stats the
 inputs; it does not parse a depfile.
 
 ## The rule

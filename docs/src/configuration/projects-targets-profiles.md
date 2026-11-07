@@ -114,12 +114,13 @@ Every project has a `dev` and a `release` profile:
 
 | Profile | Settings |
 |---|---|
-| `dev` | opt-level 0, debug info |
-| `release` | inherits `dev`, opt-level 3, no debug info |
+| `dev` | Cargo dev baseline: defaults to opt-level 0, debug info, assertions and overflow checks |
+| `release` | Cargo release baseline: defaults to opt-level 3, no debug info or checks; inherits Quon's explicit `dev` overrides and run settings |
 
 Adding a profile with one of these names replaces the built-in one.
-`Profile::dev()` and `Profile::release()` start from the built-in
-settings. With `q.cargo_workspace(..)`, workspace-root `[profile.*]` settings
+`Profile::dev()` and `Profile::release()` select Cargo baselines rather
+than filling every codegen field with an explicit override.
+With `q.cargo_workspace(..)`, workspace-root `[profile.*]` settings
 supply the baseline. Explicit Quon settings, including inherited ones, win.
 Cargo builds inherit the matching Cargo profile, or the nearest Quon
 ancestor's Cargo baseline. Cargo keeps package overrides, build overrides
@@ -154,21 +155,27 @@ reports an unknown name when it checks the model.
 | `.runner(&runner)` | Run with this runner instead of the one `q.run` names |
 
 A profile from `Profile::new(name)` sets nothing. Its unset settings
-come from the profile it inherits, else opt-level 0, no debug info and
-no LTO. Debug assertions then follow rustc's default, on only at
-opt-level 0, and overflow checks follow debug assertions.
+come from the profile it inherits and the selected Cargo baseline. With a
+workspace, a matching Cargo profile wins, otherwise Quon uses its nearest
+ancestor's baseline or `dev`. Without a workspace or a Cargo baseline,
+unset fields use opt-level 0, no debug info and no LTO; assertions are on
+only at opt-level 0 and overflow checks follow assertions.
 
-`Profile::dev()` turns both checks on and `Profile::release()` turns
-them off, as Cargo's profiles do. To raise dev's opt-level and keep the
-checks, start from `Profile::dev()`:
+Cargo's dev baseline enables both checks; its release baseline disables
+them. Workspace profile settings or explicit Quon overrides can change
+that. Raising dev's opt-level preserves its baseline checks:
 
 ```rust,ignore
 q.add(Profile::dev().opt_level(1));
 ```
 
-`Profile::new("dev").opt_level(1)` replaces the built-in `dev`, so its
-crates build without the checks. Build scripts and their dependencies
-use a fixed host profile, at opt-level 0 with both checks on.
+Without a Cargo workspace, `Profile::new("dev").opt_level(1)` has no
+Cargo baseline and uses rustc's default of disabled checks at that level.
+With a workspace it still selects that workspace's dev baseline. Use
+explicit `.debug_assertions(..)` and `.overflow_checks(..)` to choose.
+Cargo controls its build-dependency profiles and preserves `[profile.*.build-override]`.
+Direct build scripts and their dependencies use a fixed host profile,
+at opt-level 0 with both checks on.
 
 ### What `quon run` starts
 
@@ -199,7 +206,8 @@ q.add(Profile::new("bios").inherits(&dev).runner(&bios));
 
 ### The target profiles build for
 
-All profiles build for one target. Quon picks it in this order:
+Each profile has one primary target. Other targets can participate through
+dependencies and artifact inputs. Quon picks the primary target in this order:
 
 1. The target of the artifact `q.run` names.
 2. `q.default_target`.
@@ -220,7 +228,7 @@ profile builds needs them, for example through `artifact_env`.
 ### Host profiles
 
 When the profiles build for the host, they need no declared target,
-and build no sysroot and no config crate. Their crates link the host's
+and need no custom sysroot or injected config crate. Their crates link the host's
 standard library, as under Cargo:
 
 ```rust,ignore
@@ -228,6 +236,9 @@ q.cargo_workspace(".");
 let tool = q.add(Package::new("my-tool"));
 q.run(&tool);
 ```
+
+Host packages can still consume resolved constants through a normal Cargo
+dependency and [`.config_source()`](./config-options.md#a-cargo-configuration-dependency).
 
 With no runner named, `quon run` runs the binary directly, with the
 arguments after `--`, and passes when it exits with status 0. An ESP

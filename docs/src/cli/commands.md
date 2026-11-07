@@ -1,8 +1,8 @@
-# Commands and Flags
+# Commands and flags
 
 Complete CLI reference for Quon.
 
-## Global Flags
+## Global flags
 
 These flags apply to all commands.
 
@@ -10,10 +10,10 @@ These flags apply to all commands.
 |------|-------|-------------|
 | `--profile <NAME>` | `-p` | Profile to use (overrides default) |
 | `--release` | `-r` | Use the `release` profile; same as `-p release` |
-| `--target <NAME>` | `-t` | Target triple (overrides profile's target) |
+| `--target <NAME>` | `-t` | Declared Quon target name (overrides the profile's primary target) |
 | `--config-file <PATH>` | `-C` | Override file path (default: `.quon-config`) |
 | `--jobs <N>` | `-j` | Parallel compile jobs (default: host parallelism) |
-| `--verbose` | `-v` | Print `Fresh` lines for cache hits, why each job reruns, and the rustc command of a failed job |
+| `--verbose` | `-v` | Show freshness decisions, direct-backend reasons, Cargo invocations and failed direct rustc commands |
 | `--quiet` | `-q` | Print only warnings and errors |
 | `--color <WHEN>` | | `auto` (default), `always` or `never`. `auto` colors when stderr is a terminal and `NO_COLOR` is unset |
 
@@ -22,14 +22,16 @@ These flags apply to all commands.
 ### `quon init`
 
 Write a `quon.rs` for the Cargo workspace in the current directory. Quon
-reads the target, kernel package, linker script and version from the
-workspace and its toolchain files, and writes a `// TODO:` comment for each
-setting it cannot find. See [Generating quon.rs](../getting-started/init.md).
+uses Cargo metadata without resolving dependencies. `--target` or a single
+Cargo `build.target` selects a target; installed toolchain targets remain
+hints. Identifiable host tools keep host targets, and uncertain firmware
+assignments become TODOs. Boot templates require a bootloader request.
+See [Generating quon.rs](../getting-started/init.md).
 
 | Flag | Description |
 |------|-------------|
 | `--target <TRIPLE>` | Target triple or `.json` spec; repeatable. Overrides inference. |
-| `--kernel <PACKAGE>` | Workspace member that holds the kernel. |
+| `--kernel <PACKAGE>` | Explicitly select the program package; a targetless firmware selection remains a TODO. |
 | `--bootloader limine\|uefi\|none` | How `quon run` boots the kernel. Default: `none`. |
 | `--limine <VERSION>` | Pin a Limine release with an empty hash; the first build prints the hash. |
 | `--force` | Overwrite an existing `quon.rs`. |
@@ -45,9 +47,10 @@ quon init --target x86_64-unknown-none --bootloader limine --limine 11.4.1
 Build the project. Compiles all crates in the build model using the resolved
 profile. With several [run entries](../running/runners.md#several-run-entries),
 `ENTRY` builds one; without it, `RUN` in `.quon-config` names one, else
-every entry builds in turn. This includes compiling a custom sysroot (`core`, `alloc`,
-`compiler_builtins`) if one does not already exist for the target, then
-compiling each crate with per-crate flag assembly.
+every entry participates in one schedule. Compatible domains compile
+through Cargo; the rest use direct rustc compilation. Builtin targets use
+prebuilt libraries unless `.build_std()` requests a custom sysroot.
+Normal builds skip test-only targets. See [Backend selection](../build-system/how-it-works.md#backend-selection).
 
 ```sh
 quon build
@@ -60,8 +63,10 @@ quon build hero-gimbal
 
 Run a metadata-only check pass over every crate. `ENTRY` works as for
 `quon build`. Equivalent to `cargo check`
-but uses Quon's per-crate flag assembly. This is faster than a full build
-because it skips code generation. Output goes to `build/tool/check/`.
+with the project's selected Cargo or direct backend and compiler settings.
+It includes test targets and skips final linking, build steps, ESPs and
+images. Direct check outputs go to `build/tool/check/`; Cargo manages its
+own check artifacts under `build/cargo/`.
 
 ```sh
 quon check
@@ -69,14 +74,17 @@ quon check
 
 ### `quon clippy [ENTRY] [-- ARGS]`
 
-Run clippy over every crate. `ENTRY` works as for `quon build`. Uses `clippy-driver`, resolved in the following
+Run Clippy over the selected build and test targets. `ENTRY` works as for
+`quon build`. Compatible domains use Cargo's Clippy integration. Direct
+compilation uses `clippy-driver`, resolved in the following
 order:
 
 1. The `$CLIPPY_DRIVER` environment variable
 2. A `clippy-driver` binary next to the active `rustc`
 3. `clippy-driver` on `$PATH`
 
-Output goes to `build/tool/clippy/`. Arguments after `--` go to
+Direct output goes to `build/tool/clippy/`; Cargo keeps its internal
+artifacts under `build/cargo/`. Arguments after `--` go to
 clippy for every linted crate, as with `cargo clippy`. Vendored crates
 still have their lints capped. The arguments are part of each crate's
 cache key, so a crate that linted with only warnings lints again once
@@ -117,8 +125,8 @@ quon clean --keep-sysroot
 
 ### `quon configure [ENTRY] [--output PATH]`
 
-Generate a `rust-project.json` file for rust-analyzer. This gives your editor
-a complete project model even though Quon does not use `Cargo.toml`. With
+Generate a `rust-project.json` file combining Cargo manifests with Quon's
+targets, configuration and generated artifacts. With
 several run entries, `ENTRY` (or `RUN` in `.quon-config`) names the one
 whose crates and features the editor sees.
 
@@ -153,6 +161,10 @@ quon setup
 
 Vendor external dependencies into the project.
 
+This prepares sources and portable lock data; it does not compile Rust.
+Explicit host `Dependency` items compile through Cargo during a later build.
+Workspace `.vendored(...)` selects editable sources and direct compilation.
+
 | Flag | Description |
 |------|-------------|
 | `--check` | Verify vendor tree integrity without modifying anything. Exits non-zero if the vendor directory has drifted from the lockfile. |
@@ -178,8 +190,9 @@ are appended to the runner's: QEMU's, or a command runner's argv. `--gdb`, `--ue
 |------|-------|-------------|
 | `--uefi` | | Force UEFI boot (conflicts with `--direct`) |
 | `--direct` | | Force direct kernel boot (conflicts with `--uefi`) |
-| `--timeout <SECS>` | `-T` | Kill QEMU after N seconds |
-| `--dry-run` | | Print the QEMU command without executing it |
+| `--bios` | | Force BIOS boot from the configured disk; conflicts with `--uefi` and `--direct` |
+| `--timeout <SECS>` | `-T` | Kill the runner after N seconds |
+| `--dry-run` | | Print the runner command without building or starting it |
 | `--no-build` | | Skip the build step (use existing artifacts) |
 | `--gdb` | | Start with a GDB server, halting at the first instruction |
 
@@ -192,7 +205,7 @@ quon run --dry-run
 quon run hero-gimbal -- --speed 4000
 ```
 
-### `quon test [flags] [FILTER] [-- QEMU_ARGS...]`
+### `quon test [flags] [FILTER] [-- RUNNER_ARGS...]`
 
 Build the active profile with its tests, then run the host tests, the
 integration tests and the boot tests, in that order. A failed run does
@@ -209,12 +222,12 @@ selects integration and boot tests by name. See
 | `--boot` | | Run the boot tests |
 | `--uefi` | | Force UEFI boot (conflicts with `--direct`) |
 | `--direct` | | Force direct kernel boot |
-| `--timeout <SECS>` | `-T` | Per-boot timeout in seconds (default: the runner plugin's default, else 60) |
+| `--timeout <SECS>` | `-T` | Per-test runner timeout; defaults to the profile's timeout, then the runner's, then 60 seconds |
 | `--dry-run` | | Print each test's command without building or running it |
 | `--no-build` | | Skip the build step (use existing artifacts) |
 
 With none of `--host`, `--integration` and `--boot`, every kind runs.
-`QEMU_ARGS` apply to integration and boot tests.
+`RUNNER_ARGS` apply to integration and boot tests.
 
 ```sh
 quon test
@@ -222,7 +235,23 @@ quon test --host parse
 quon test --timeout 120 -- -smp 4
 ```
 
-## External Subcommands
+### `quon explain copies`
+
+List crates compiled more than once for a target across run entries, the
+entries using each copy, and the feature differences behind the copies.
+This inspects the build graph without compiling artifacts.
+
+```sh
+quon explain copies
+```
+
+### `quon manifest`
+
+Print the Cargo workspace as Quon's manifest loader sees it. This is debug
+output rather than a stable integration API. Tools should use
+[`quon::Project`](../tooling/library.md).
+
+## External subcommands
 
 Unknown subcommands are dispatched to `quon-<name>` binaries on `$PATH`. For
 example:

@@ -1,7 +1,8 @@
 # Working on Quon
 
 Quon is a declarative build system for Rust. It reads Cargo workspaces,
-drives `rustc` directly, builds sysroots for custom targets, and takes a
+uses Cargo for compatible package builds, drives `rustc` directly for
+settings Cargo cannot express, builds custom sysroots, and takes a
 project from its `quon.rs` configuration to a running binary: on the
 host, through a command, or as a bootable image under QEMU. Bare-metal
 projects are the main use, not the only one. It is a host tool, so it

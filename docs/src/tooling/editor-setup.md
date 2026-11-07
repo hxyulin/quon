@@ -80,6 +80,8 @@ Zed supports rust-analyzer natively. Add to your project's `.zed/settings.json`:
 - The generated config crate gets a stub `lib.rs` during `quon configure`.
   This stub is replaced with real generated content on the next `quon build`.
   After building, re-run `quon configure` and restart the language server to
-  pick up the real constants.
+  pick up the real constants. This applies to injected configuration. With
+  `.config_source()`, configure writes the resolved constants immediately
+  and supplies their path through `QUON_CONFIG_RS`.
 - If you change the output path with `quon configure --output`, update your
   editor's `linkedProjects` setting to match.

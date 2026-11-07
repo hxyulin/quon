@@ -1,12 +1,16 @@
 # Introduction
 
 Quon is a declarative build system for Rust. It reads a Cargo
-workspace, drives `rustc` directly with per-crate flags, and carries a
+workspace, uses Cargo for compatible packages and direct `rustc` compilation
+for settings Cargo cannot express, and carries a
 project from configuration through compilation to the binary running:
 on the host, through a command, or under QEMU. The build is declared in
 one Rust file, `quon.rs`, next to the workspace's `Cargo.toml`.
 
-![A clean quon build and quon test of the Hadron kernel](images/hadron-build.gif)
+![An earlier Quon build and test of the Hadron kernel](images/hadron-build.gif)
+
+The recording predates Cargo-backed compilation. The current paths are
+described in [Building Fleet and Hadron](./cookbook/fleet-and-hadron.md).
 
 **What does it add to Cargo?** Cargo builds one target per invocation
 and stops at the compiled binary. Quon builds several targets in one
@@ -18,9 +22,11 @@ express.
 
 **Does it replace Cargo.toml?** No. Quon reads dependencies, features,
 editions, lints and build scripts from the manifests on every build.
-`quon.rs` only says what Cargo cannot: targets, linker scripts,
-profiles, runners and post-build steps. `quon init` writes one for an existing
-project, and `cargo build` keeps working beside it.
+`quon.rs` adds target assignments, compiler overrides, typed configuration,
+runners and post-build steps. Cargo profiles supply the build baseline.
+`quon init` writes a starting configuration for an existing project.
+Cargo remains usable alongside Quon; a library using Quon's generated
+constants needs `QUON_CONFIG_RS` when built outside Quon.
 
 **Who is it for?** Projects whose build goes past `cargo build`:
 kernels, hypervisors, bootloaders and firmware, and also host tools and

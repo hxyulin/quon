@@ -1,19 +1,19 @@
 # Quon
 
 Quon is a declarative build system for Rust. It reads your Cargo
-workspace, uses Cargo for compatible package builds, and handles the parts Cargo leaves
-to shell scripts: several targets in one build, custom targets and
+workspace, uses Cargo for compatible package builds, and handles the parts
+Cargo leaves to shell scripts: several targets in one build, custom targets and
 sysroots, linker scripts, post-build steps, and runners such as QEMU.
 Configurations needing custom sysroots or injected dependencies use direct
-`rustc` compilation. The whole build is described in `quon.rs`, a Rust file that lives next
-to your `Cargo.toml`.
+`rustc` compilation. The whole build is described in `quon.rs`, a Rust file
+that lives next to your `Cargo.toml`.
 
-![A clean quon build and quon test of the Hadron kernel](docs/src/images/hadron-build.gif)
+![An earlier Quon build and test of the Hadron kernel](docs/src/images/hadron-build.gif)
 
-<sub>A clean build of [Hadron](https://github.com/asterism-labs/hadron),
-an x86_64 kernel: proc macros for the host, a sysroot and the kernel for
-`x86_64-unknown-none`, and an ESP with Limine. `quon test` then runs
-the host unit tests and boots the kernel in QEMU twice. Played at 2x.</sub>
+<sub>This recording predates Cargo-backed compilation. Current Hadron builds
+use Cargo for the kernel, userspace and integration images, with prebuilt
+target libraries. Quon assembles the initramfs and ESP and boots QEMU.
+Played at 2x. See the [Fleet and Hadron walkthrough](docs/src/cookbook/fleet-and-hadron.md).</sub>
 
 ## Drop it into a Cargo project
 
@@ -27,10 +27,12 @@ from the project files. Unknown assignments become TODOs.
 
 `Cargo.toml` stays the source of truth. Quon reads dependencies,
 features, editions, lints and build scripts from the manifests on every
-build, and writes to `build/`, so `cargo build` keeps working beside it.
+build, and writes to `build/`. Cargo remains usable beside Quon. A library
+using Quon's generated constants needs `QUON_CONFIG_RS` when built outside
+Quon; see [configuration dependencies](docs/src/configuration/config-options.md#a-cargo-configuration-dependency).
 
-Quon builds itself this way: its [`quon.rs`](quon.rs) is 38 lines,
-and `quon test` runs the same tests as `cargo test`.
+Quon builds itself from its [`quon.rs`](quon.rs), and `quon test` runs
+the same tests as `cargo test`.
 
 ## Why Quon?
 
@@ -50,7 +52,8 @@ binary. Quon covers what comes before and after:
   BIOS boot.
 - **Typed config options.** Kconfig-style booleans, numbers, strings
   and choices, with dependencies, ranges and presets, become `cfg`
-  flags and a generated config crate.
+  flags and typed constants. Cargo packages can consume the constants
+  through a normal workspace dependency with `.config_source()`.
 
 The output looks like Cargo's: `Compiling`, a progress bar for the
 crates in flight, and `Finished` with the profile and cache counts.
@@ -88,7 +91,7 @@ find. See [Generating quon.rs](docs/src/getting-started/init.md).
 **Build and run:**
 
 ```sh
-quon build              # compile everything
+quon build              # build the selected entry, or all entries
 quon build -r           # with the release profile
 quon run -- <args>      # build, then start the run binary through its runner
 quon test               # host unit tests, tests/, doctests, QEMU tests
@@ -140,8 +143,8 @@ full API, including how to
   dependencies and presets
 - **Configuration overrides**: `quon.rs` defaults, a `.quon-config`
   file and `QUON_*` environment variables
-- **Build cache**: mtime and SHA-256 freshness checks, rebuilt when the
-  toolchain changes
+- **Build cache**: Cargo tracks its own builds; direct compilation uses
+  mtime and BLAKE3 checks and rebuilds when the toolchain changes
 - **Parallel scheduler**: a dependency graph run by a worker pool
 - **Dependency vendoring**: `quon vendor` with a lockfile and
   fingerprints
@@ -165,6 +168,9 @@ The full documentation is in [`docs/`](docs/), built with
 ```sh
 cd docs && mdbook serve
 ```
+
+For the commands and compilation paths used by STM32 firmware and a kernel,
+see [Building Fleet and Hadron](docs/src/cookbook/fleet-and-hadron.md).
 
 ## License
 
