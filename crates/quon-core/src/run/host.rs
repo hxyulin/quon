@@ -140,7 +140,7 @@ pub fn host_tests(
         if def.cargo.as_ref().is_some_and(|c| c.doctest_lib.is_some()) {
             if let Some(build) = def.cargo.as_ref().and_then(|c| c.build) {
                 if doctest_builds.insert(build) {
-                    let cmd = crate::cargo_backend::doctest_command(ctx, model, resolved, build);
+                    let cmd = crate::cargo_backend::doctest_command(ctx, model, resolved, build)?;
                     let packages = model.cargo_builds[build]
                         .roots
                         .iter()

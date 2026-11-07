@@ -48,6 +48,9 @@ impl Default for RawDepDef {
 /// `run_binary` against the relevant arenas.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawProfileDef {
+    /// Cargo profile used as the baseline before explicit Quon settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo_profile: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherits: Option<String>,
@@ -374,6 +377,7 @@ mod tests {
     fn raw_profile_def_round_trips_through_json() {
         let p = RawProfileDef {
             name: "dev".into(),
+            cargo_profile: Some("dev".into()),
             inherits: Some("base".into()),
             target: Some("x86_64".into()),
             run_binary: Some("kernel".into()),

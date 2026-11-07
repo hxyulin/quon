@@ -983,6 +983,7 @@ impl Lowering {
             RawProfileDef {
                 name: p.name.clone(),
                 inherits: p.inherits.clone(),
+                cargo_profile: p.cargo_profile.clone(),
                 target: target.filter(|_| root).map(Into::into),
                 run_binary: run.filter(|_| root).map(|r| r.binary.clone()),
                 runner,
@@ -1293,20 +1294,19 @@ mod tests {
     #[test]
     fn dev_and_release_always_exist() {
         let raw = ok(|_| {});
-        assert_eq!(profile(&raw, "dev").opt_level, Some(OptLevel::Zero));
+        assert_eq!(profile(&raw, "dev").opt_level, None);
+        assert_eq!(profile(&raw, "dev").cargo_profile.as_deref(), Some("dev"));
         assert_eq!(profile(&raw, "dev").target.as_deref(), Some("host"));
         let release = profile(&raw, "release");
         assert_eq!(release.inherits.as_deref(), Some("dev"));
-        assert_eq!(release.opt_level, Some(OptLevel::Three));
+        assert_eq!(release.opt_level, None);
+        assert_eq!(release.cargo_profile.as_deref(), Some("release"));
         assert_eq!(release.target, None, "inherited from dev");
         let dev = profile(&raw, "dev");
-        assert_eq!(
-            (dev.debug_assertions, dev.overflow_checks),
-            (Some(true), Some(true))
-        );
+        assert_eq!((dev.debug_assertions, dev.overflow_checks), (None, None));
         assert_eq!(
             (release.debug_assertions, release.overflow_checks),
-            (Some(false), Some(false))
+            (None, None)
         );
         assert_eq!(raw.project.unwrap().default_profile.as_deref(), Some("dev"));
     }

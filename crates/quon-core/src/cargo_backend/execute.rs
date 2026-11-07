@@ -42,10 +42,12 @@ pub(crate) fn command(
     build: &CargoBuild,
     subcommand: &str,
     workers: usize,
-) -> Command {
+) -> Result<Command> {
     let program = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(program);
     let workspace = resolved.project_root.join(&build.workspace);
+    let profile = crate::config::profile::explicit(model, &resolved.profile.name)?;
+    let (base, private) = crate::config::profile::cargo_base(model, &profile, &workspace)?;
     cmd.arg(subcommand)
         .current_dir(&workspace)
         .arg("--manifest-path")
@@ -53,7 +55,7 @@ pub(crate) fn command(
         .arg("--target-dir")
         .arg(target_dir(ctx, build))
         .arg("--profile")
-        .arg("quon")
+        .arg(&private)
         .arg("--jobs")
         .arg(workers.to_string())
         .arg("--color")
@@ -134,37 +136,35 @@ pub(crate) fn command(
             ));
         }
     }
-    let profile = &resolved.profile;
-    let settings = [
-        ("inherits", "\"dev\"".to_string()),
-        (
+    let mut settings = vec![("inherits", format!("\"{base}\""))];
+    if let Some(level) = profile.opt_level {
+        settings.push((
             "opt-level",
-            match profile.opt_level {
+            match level {
                 quon_model::OptLevel::S | quon_model::OptLevel::Z => {
-                    format!("\"{}\"", profile.opt_level.as_str())
+                    format!("\"{}\"", level.as_str())
                 }
-                _ => profile.opt_level.as_str().into(),
+                _ => level.as_str().into(),
             },
-        ),
-        ("debug", profile.debug_info.to_string()),
-        ("debug-assertions", profile.debug_assertions.to_string()),
-        ("overflow-checks", profile.overflow_checks.to_string()),
-        (
-            "lto",
-            profile
-                .lto
-                .as_ref()
-                .map(|s| format!("\"{s}\""))
-                .unwrap_or_else(|| "false".into()),
-        ),
-        ("build-override.opt-level", "0".into()),
-        ("build-override.debug", "false".into()),
-    ];
+        ));
+    }
+    for (name, value) in [
+        ("debug", profile.debug_info),
+        ("debug-assertions", profile.debug_assertions),
+        ("overflow-checks", profile.overflow_checks),
+    ] {
+        if let Some(value) = value {
+            settings.push((name, value.to_string()));
+        }
+    }
+    if let Some(lto) = &profile.lto {
+        settings.push(("lto", format!("\"{lto}\"")));
+    }
     for (name, value) in settings {
         cmd.arg("--config")
-            .arg(format!("profile.quon.{name}={value}"));
+            .arg(format!("profile.{private}.{name}={value}"));
     }
-    cmd
+    Ok(cmd)
 }
 
 pub(crate) fn execute(
@@ -200,7 +200,7 @@ pub(crate) fn execute(
             (_, _, true) => "rustc",
             _ => "build",
         };
-        let mut cmd = command(ctx, model, resolved, build, subcommand, workers);
+        let mut cmd = command(ctx, model, resolved, build, subcommand, workers)?;
         if ctx.driver() == DriverKind::Clippy && selected.is_some() {
             // cargo-clippy's trailing args also reach host build scripts.
             // Use its compiler directly under `cargo rustc`, whose final
@@ -319,7 +319,7 @@ pub(crate) fn execute(
             publish(&source, &paths.output_path)?;
         }
         if build.host_tests {
-            let mut env = runtime_env(ctx, build)?;
+            let mut env = runtime_env(ctx, model, resolved, build)?;
             if let Some((vars, dir)) = script_env.get(&artifact.package_id) {
                 env.extend(
                     vars.iter()
@@ -499,7 +499,12 @@ pub(crate) fn test_env(binary: &Path) -> Result<Vec<(OsString, OsString)>> {
     }
 }
 
-fn runtime_env(ctx: &CompileCtx, build: &CargoBuild) -> Result<BTreeMap<OsString, OsString>> {
+fn runtime_env(
+    ctx: &CompileCtx,
+    model: &BuildModel,
+    resolved: &ResolvedConfig,
+    build: &CargoBuild,
+) -> Result<BTreeMap<OsString, OsString>> {
     let loader = if cfg!(target_os = "macos") {
         "DYLD_FALLBACK_LIBRARY_PATH"
     } else if cfg!(windows) {
@@ -508,9 +513,18 @@ fn runtime_env(ctx: &CompileCtx, build: &CargoBuild) -> Result<BTreeMap<OsString
         "LD_LIBRARY_PATH"
     };
     let target = target_dir(ctx, build);
+    let profile = crate::config::profile::explicit(model, &resolved.profile.name)?;
+    let (_, private) = crate::config::profile::cargo_base(
+        model,
+        &profile,
+        &resolved.project_root.join(&build.workspace),
+    )?;
     let mut dirs = vec![
-        target.join(&ctx.rustc_info.host_triple).join("quon/deps"),
-        target.join("quon/deps"),
+        target
+            .join(&ctx.rustc_info.host_triple)
+            .join(&private)
+            .join("deps"),
+        target.join(&private).join("deps"),
         ctx.rustc_info
             .sysroot
             .join("lib/rustlib")
@@ -540,11 +554,11 @@ pub(crate) fn doctest_command(
     model: &BuildModel,
     resolved: &ResolvedConfig,
     index: usize,
-) -> Command {
+) -> Result<Command> {
     let build = &model.cargo_builds[index];
-    let mut cmd = command(ctx, model, resolved, build, "test", 1);
+    let mut cmd = command(ctx, model, resolved, build, "test", 1)?;
     // Keep the selected roots together: selecting one package here would
     // discard feature requests from the others and change its doctests.
     cmd.arg("--doc").arg("--no-fail-fast");
-    cmd
+    Ok(cmd)
 }

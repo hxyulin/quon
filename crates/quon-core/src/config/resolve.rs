@@ -80,15 +80,26 @@ pub fn resolve(
     // 4. opt_level / debug_info / lto / run_binary with defaults.
     // quon-config rejects a level rustc does not take, so any value
     // here is valid.
-    let opt_level = flattened.opt_level.unwrap_or_default();
-    let debug_info = flattened.debug_info.unwrap_or(false);
+    let baseline = super::profile::baseline(model, &flattened)?;
+    let opt_level = flattened
+        .opt_level
+        .or(baseline.opt_level)
+        .unwrap_or_default();
+    let debug_info = flattened
+        .debug_info
+        .or(baseline.debug_info)
+        .unwrap_or(false);
     // Unset, both follow rustc's own defaults, so a profile that names
     // neither builds as rustc would without the flags.
     let debug_assertions = flattened
         .debug_assertions
+        .or(baseline.debug_assertions)
         .unwrap_or(opt_level == quon_model::OptLevel::Zero);
-    let overflow_checks = flattened.overflow_checks.unwrap_or(debug_assertions);
-    let lto = flattened.lto.clone();
+    let overflow_checks = flattened
+        .overflow_checks
+        .or(baseline.overflow_checks)
+        .unwrap_or(debug_assertions);
+    let lto = flattened.lto.clone().or(baseline.lto);
     let run_binary = flattened.run_binary;
 
     // 5. Resolve config options (defaults → preset → overrides).
@@ -422,7 +433,7 @@ macro_rules! inherit_if_set {
 ///
 /// The validate pass already detects inheritance cycles, but we keep a
 /// defensive visited-set here so a buggy validator can't OOM the resolver.
-fn flatten_profile(
+pub(super) fn flatten_profile(
     model: &BuildModel,
     start: Handle<ProfileDef>,
 ) -> std::result::Result<ProfileDef, Diagnostic> {
@@ -460,6 +471,7 @@ fn flatten_profile(
             acc,
             p,
             target,
+            cargo_profile,
             opt_level,
             debug_info,
             debug_assertions,

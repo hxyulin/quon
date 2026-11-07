@@ -25,6 +25,7 @@ pub(crate) fn analysis_model(
         Some(ctx.layout.root()),
     )?;
     let (mut expanded, diagnostics) = quon_model::intern(raw);
+    expanded.profile_workspace = model.profile_workspace.clone();
     if !diagnostics.is_empty() {
         return Err(Error::Config(format!(
             "editor package expansion: {diagnostics:?}"

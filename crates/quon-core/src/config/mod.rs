@@ -9,6 +9,7 @@
 
 mod interpolate;
 pub mod overrides;
+pub(crate) mod profile;
 mod resolve;
 mod select;
 

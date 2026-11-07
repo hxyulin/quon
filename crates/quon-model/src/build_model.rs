@@ -12,6 +12,9 @@ pub(crate) fn default_true() -> bool {
 /// The complete build model produced by evaluating `quon.rs`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BuildModel {
+    /// Workspace whose root manifest supplies profile defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_workspace: Option<PathBuf>,
     pub project: Option<ProjectDef>,
     /// Selected package declarations before Cargo takes ownership. Editor
     /// project generation expands these on demand; compilation never does.
@@ -379,6 +382,9 @@ impl CrateType {
 /// A build profile definition.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProfileDef {
+    /// Cargo profile used as the baseline before explicit Quon settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo_profile: Option<String>,
     pub name: String,
     /// Resolved parent profile. `None` when the profile does not inherit.
     #[serde(default, skip_serializing_if = "Option::is_none")]

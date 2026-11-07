@@ -64,7 +64,7 @@ numbers_into_opt_level!(i32, u8, u32);
 /// `quon -p <name>`, or `-r` for `release`.
 ///
 /// Every project has `dev` and `release`, with the settings of
-/// [`Profile::dev`] and [`Profile::release`], unless it adds its own
+/// [`Profile::dev`] and [`Profile::release`] as their baseline, unless it adds its own
 /// profile of that name. What `quon run` starts is set once with
 /// [`Quon::run`], not per profile.
 ///
@@ -79,6 +79,7 @@ numbers_into_opt_level!(i32, u8, u32);
 #[must_use = "a profile does nothing until it is passed to `q.add`"]
 pub struct Profile {
     pub(crate) name: String,
+    pub(crate) cargo_profile: Option<String>,
     pub(crate) inherits: Option<String>,
     /// The level, or the value `opt_level` was given that is none.
     pub(crate) opt_level: Option<Result<OptLevel, String>>,
@@ -93,11 +94,13 @@ pub struct Profile {
 impl Profile {
     /// A profile that sets nothing. Unset settings come from the
     /// profile it [inherits](Self::inherits), else opt-level 0, no
-    /// debug info and no LTO, with debug assertions and overflow checks
-    /// on only at opt-level 0 (rustc's default).
+    /// debug info and no LTO without a Cargo workspace. With one, the
+    /// workspace profile supplies the baseline. Debug assertions and overflow checks
+    /// are on only at opt-level 0 without a baseline (rustc's default).
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            cargo_profile: None,
             inherits: None,
             opt_level: None,
             debug_info: None,
@@ -109,26 +112,21 @@ impl Profile {
         }
     }
 
-    /// `dev`: opt-level 0 with debug info, debug assertions and
-    /// overflow checks, as in Cargo's dev profile. The checks stay on
+    /// `dev`: use Cargo's dev profile as the baseline, including workspace
+    /// overrides. Its default enables debug info, assertions and
+    /// overflow checks. Without workspace overrides, the checks stay on
     /// when the opt-level is raised: `Profile::dev().opt_level(1)`.
     pub fn dev() -> Self {
-        Self::new("dev")
-            .opt_level(0)
-            .debug_info(true)
-            .debug_assertions(true)
-            .overflow_checks(true)
+        let mut p = Self::new("dev");
+        p.cargo_profile = Some("dev".into());
+        p
     }
 
-    /// `release`: inherits `dev`, at opt-level 3 without debug info,
-    /// debug assertions or overflow checks, as in Cargo's release
-    /// profile.
+    /// `release`: Cargo's release profile, with Quon's run settings
+    /// inherited from `dev`. Workspace profile settings supply the baseline.
     pub fn release() -> Self {
-        let mut p = Self::new("release")
-            .opt_level(3)
-            .debug_info(false)
-            .debug_assertions(false)
-            .overflow_checks(false);
+        let mut p = Self::new("release");
+        p.cargo_profile = Some("release".into());
         p.inherits = Some("dev".into());
         p
     }

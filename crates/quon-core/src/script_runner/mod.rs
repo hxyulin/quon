@@ -315,6 +315,10 @@ fn finalize(
     // expansion can never be stale. The cfg probe cache in the build
     // directory is the file the build layout names
     // (`BuildLayout::target_cfg_cache`).
+    let profile_workspace = raw
+        .cargo_workspace
+        .as_ref()
+        .map(|ws| project_root.join(&ws.dir));
     let manifest_inputs = raw.clone();
     crate::cargo_backend::plan(&mut raw, project_root)?;
     let uses_cargo = !raw.cargo_builds.is_empty();
@@ -330,6 +334,7 @@ fn finalize(
     }
 
     let (mut model, intern_diags) = quon_model::intern(raw);
+    model.profile_workspace = profile_workspace;
     if uses_cargo {
         model.manifest_inputs = Some(Box::new(manifest_inputs));
     }

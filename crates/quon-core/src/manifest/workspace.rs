@@ -1099,8 +1099,13 @@ impl ManifestCx<'_> {
             }),
         };
 
-        if m.profile.is_some() && is_member {
-            self.warn("`[profile.*]` tables are ignored; Quon profiles apply");
+        if m.profile.is_some()
+            && is_member
+            && self
+                .ws
+                .is_some_and(|ws| ws.root_file.path != self.file.path)
+        {
+            self.warn("`[profile.*]` tables are ignored outside the workspace root");
         }
         let lib = self.lower_lib(m, &pkg.name, &dir, &edition, pkg.autolib);
         let bins = self.lower_bins(m, &pkg.name, &dir, &edition, pkg.autobins);

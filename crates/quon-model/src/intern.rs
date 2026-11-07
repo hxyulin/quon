@@ -387,6 +387,7 @@ fn intern_profiles(
             ProfileDef {
                 name: p.name.clone(),
                 inherits: None, // populated in pass 2
+                cargo_profile: p.cargo_profile.clone(),
                 target: target_handle,
                 opt_level: p.opt_level,
                 debug_info: p.debug_info,

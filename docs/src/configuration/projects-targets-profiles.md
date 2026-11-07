@@ -119,7 +119,15 @@ Every project has a `dev` and a `release` profile:
 
 Adding a profile with one of these names replaces the built-in one.
 `Profile::dev()` and `Profile::release()` start from the built-in
-settings:
+settings. With `q.cargo_workspace(..)`, workspace-root `[profile.*]` settings
+supply the baseline. Explicit Quon settings, including inherited ones, win.
+Cargo builds inherit the matching Cargo profile, or the nearest Quon
+ancestor's Cargo baseline. Cargo keeps package overrides, build overrides
+and settings such as `codegen-units`. Direct builds read opt-level, debug,
+debug assertions, overflow checks and LTO from that baseline. Direct builds
+require `debug = false` or `true` (also `0`/`2`, `"none"`/`"full"`); use
+`.debug_info(..)` to override another debug level. Other Cargo profile
+settings remain Cargo-specific.
 
 ```rust,ignore
 q.add(Profile::release().lto(Lto::Thin));

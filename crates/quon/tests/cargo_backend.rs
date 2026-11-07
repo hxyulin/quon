@@ -313,3 +313,63 @@ fn equally_named_tests_in_different_packages_both_run() {
     );
     assert!(stderr.contains("passed: host 6 of 6"), "{stderr}");
 }
+
+#[test]
+#[ignore]
+fn workspace_profiles_supply_defaults_and_quon_overrides_them() {
+    let root = project();
+    let manifest = root.path().join("Cargo.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{original}\n[profile.dev]\nopt-level=1\ndebug=false\ndebug-assertions=false\noverflow-checks=false\n[profile.release]\nopt-level='s'\ndebug=true\nlto='thin'\n")).unwrap();
+    write(
+        root.path(),
+        "app/src/main.rs",
+        "fn main() { println!(\"{}\", cfg!(debug_assertions)); }\n",
+    );
+    let model = quon_core::load_build_model(root.path()).unwrap();
+    let dev = quon_core::resolve_config(&model, "dev", None, root.path(), None)
+        .unwrap()
+        .profile;
+    assert_eq!(dev.opt_level.as_str(), "1");
+    assert!(!dev.debug_info && !dev.debug_assertions && !dev.overflow_checks);
+    let release = quon_core::resolve_config(&model, "release", None, root.path(), None)
+        .unwrap()
+        .profile;
+    assert_eq!(release.opt_level.as_str(), "s");
+    assert!(release.debug_info);
+    assert_eq!(release.lto.as_deref(), Some("thin"));
+    let (stdout, stderr) = run(root.path(), &["run", "-v"]);
+    assert_eq!(stdout.trim(), "false", "{stderr}");
+    assert!(!stderr.contains("profile.quon.opt-level=0"), "{stderr}");
+    let config = fs::read_to_string(root.path().join("quon.rs")).unwrap();
+    write(
+        root.path(),
+        "quon.rs",
+        &config.replace(
+            "    q.run(&app);",
+            "    q.run(&app);\n    q.add(Profile::dev().opt_level(2).debug_assertions(true));",
+        ),
+    );
+    let (stdout, stderr) = run(root.path(), &["run", "-v"]);
+    assert_eq!(stdout.trim(), "true", "{stderr}");
+    assert!(stderr.contains("profile.quon.opt-level=2"), "{stderr}");
+    // A final library cfg makes this domain use direct compilation.
+    write(
+        root.path(),
+        "quon.rs",
+        &config
+            .replace(
+                "Package::new(\"app\")",
+                "Package::new(\"helper\").cfg(\"direct\")",
+            )
+            .replace("    q.run(&app);", "    let _ = app;"),
+    );
+    let direct = quon_core::load_build_model(root.path()).unwrap();
+    assert!(direct.cargo_builds.is_empty());
+    let dev = quon_core::resolve_config(&direct, "dev", None, root.path(), None)
+        .unwrap()
+        .profile;
+    assert_eq!(dev.opt_level.as_str(), "1");
+    assert!(!dev.debug_assertions);
+    run(root.path(), &["build"]);
+}
