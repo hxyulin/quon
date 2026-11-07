@@ -5,8 +5,8 @@
 | Kind | What Quon builds | Where it runs | Passes when |
 |------|-------------------|---------------|-------------|
 | Host tests | The lib and `harness = true` tests of each `q.host_tests()` package, with `--test`, and its doctests | On the host | The libtest executable or rustdoc exits with 0 |
-| Integration tests | The `harness = false` tests in `tests/` of each declared `Package` | The profile's [runner](./runners.md), one run per test | The runner exits with its success status |
-| Boot tests | The run binary, built with the profile a `BootTest` names | That profile's runner, one run per suite | The runner exits with its success status |
+| Integration tests | The `harness = false` tests in `tests/` of each declared `Package` | The profile's [test runner](./runners.md#a-separate-test-runner), one run per test | The runner exits with its success status |
+| Boot tests | The run binary, built with the profile a `BootTest` names | That profile's test runner, one run per suite | The runner exits with its success status |
 
 Host tests run first because they are the fastest and need no QEMU.
 Every run happens even when an earlier one fails, and `quon test` ends
@@ -124,7 +124,7 @@ successful build; dry runs show its expected file path until then.
 
 A kernel's integration test is a whole kernel image: its own entry point,
 its own panic handler, and the kernel library linked in. `quon test`
-builds each one and runs it with the profile's runner on its own, so
+builds each one and runs it with the profile's test runner on its own, so
 under QEMU a test starts from a fresh machine and may end the run, for
 example by faulting on purpose. Under a QEMU runner with UEFI boot, each
 test boots from its own copy of the ESP.
@@ -243,8 +243,8 @@ let test = q.add(Profile::new("test").inherits(&dev).preset(&on));
 q.add(BootTest::new("ktest", &test));
 ```
 
-`quon test` builds the suite's profile and boots the run binary as
-`quon run -p <profile>` would. The suite passes when the runner exits with
+`quon test` builds the suite's profile and boots the run binary with its
+test runner, falling back to its normal runner. The suite passes when the runner exits with
 the runner's `.success_exit_code(...)`, or 0 when that is unset, within the
 timeout. Quon reports the suite as one result; the kernel's own
 output shows which of its tests ran. The filter selects suites by name

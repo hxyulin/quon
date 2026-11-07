@@ -382,6 +382,10 @@ pub struct ProfileDef {
     /// The runner that executes the run binary. `None` inherits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<Handle<RunnerDef>>,
+    /// Runner override for integration and boot tests. `None` inherits,
+    /// then falls back to the normal runner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_runner: Option<Handle<RunnerDef>>,
     pub preset: Option<String>,
     pub config: BTreeMap<String, ConfigValue>,
     pub qemu_memory: Option<u32>,

@@ -99,8 +99,29 @@ impl<'m> Runner<'m> {
 /// `inherits`. A host profile that names none runs its binaries
 /// directly.
 pub fn profile_runner<'m>(model: &'m BuildModel, resolved: &ResolvedConfig) -> Result<Runner<'m>> {
+    resolve_runner(model, resolved, resolved.profile.runner)
+}
+
+/// The runner selected for `quon test`, falling back to the normal
+/// profile runner when no test runner was declared.
+pub fn profile_test_runner<'m>(
+    model: &'m BuildModel,
+    resolved: &ResolvedConfig,
+) -> Result<Runner<'m>> {
+    resolve_runner(
+        model,
+        resolved,
+        resolved.profile.test_runner.or(resolved.profile.runner),
+    )
+}
+
+fn resolve_runner<'m>(
+    model: &'m BuildModel,
+    resolved: &ResolvedConfig,
+    runner: Option<quon_model::Handle<quon_model::RunnerDef>>,
+) -> Result<Runner<'m>> {
     let profile = &resolved.profile;
-    let Some(def) = profile.runner.and_then(|h| model.runners.get(h)) else {
+    let Some(def) = runner.and_then(|h| model.runners.get(h)) else {
         return match profile.target {
             TargetSpec::Host => Ok(Runner::Host),
             TargetSpec::Cross(_) => Err(Error::NoRunner {
@@ -319,6 +340,7 @@ mod tests {
             lto: None,
             run_binary: None,
             runner: None,
+            test_runner: None,
             qemu_memory: Some(512),
             qemu_cores: None,
             qemu_extra_args: vec!["-d".into()],

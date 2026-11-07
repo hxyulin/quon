@@ -153,6 +153,7 @@ reports an unknown name when it checks the model.
 | `.preset(&preset)` | Apply a [preset](./config-options.md#presets) of config option values |
 | `.inherits(&profile)` | Take every unset setting from `profile` |
 | `.runner(&runner)` | Run with this runner instead of the one `q.run` names |
+| `.test_runner(&runner)` | Use this runner for integration and boot tests; inherits, then falls back to the normal runner |
 
 A profile from `Profile::new(name)` sets nothing. Its unset settings
 come from the profile it inherits and the selected Cargo baseline. With a

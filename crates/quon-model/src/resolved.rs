@@ -37,11 +37,14 @@ pub struct ResolvedProfile {
     pub overflow_checks: bool,
     pub lto: Option<String>,
     pub run_binary: Option<Handle<CrateDef>>,
-    /// The runner that executes the run binary and the integration
-    /// tests, inherited through `inherits`. `None` when no profile in
-    /// the chain names one.
+    /// The runner that executes the run binary, and tests without a
+    /// `test_runner` override. Inherited through `inherits`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<Handle<crate::build_model::RunnerDef>>,
+    /// The inherited runner override for integration and boot tests.
+    /// `None` falls back to `runner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_runner: Option<Handle<crate::build_model::RunnerDef>>,
     /// Profile-level QEMU memory override (MiB). Takes precedence over
     /// `QemuDef::memory_mb` when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +116,9 @@ impl ResolvedProfile {
         if self.runner.is_none() {
             self.runner = parent.runner;
         }
+        if self.test_runner.is_none() {
+            self.test_runner = parent.test_runner;
+        }
         if self.qemu_memory.is_none() {
             self.qemu_memory = parent.qemu_memory;
         }
@@ -165,6 +171,7 @@ mod tests {
             lto: Some("fat".into()),
             run_binary: None,
             runner: None,
+            test_runner: Some(Handle::new(7)),
             qemu_memory: Some(512),
             qemu_cores: Some(4),
             qemu_extra_args: vec!["-cpu".into(), "max".into()],
@@ -181,6 +188,7 @@ mod tests {
             lto: None, // child inherits
             run_binary: None,
             runner: None,
+            test_runner: None,
             qemu_memory: None, // child inherits
             qemu_cores: None,
             qemu_extra_args: vec![], // empty inherits
@@ -188,6 +196,10 @@ mod tests {
             test_timeout: None,
         };
         child.merge_inherited(&parent);
+        assert_eq!(child.test_runner, parent.test_runner);
+        child.test_runner = Some(Handle::new(8));
+        child.merge_inherited(&parent);
+        assert_eq!(child.test_runner, Some(Handle::new(8)));
         assert_eq!(
             child.opt_level,
             crate::OptLevel::Zero,

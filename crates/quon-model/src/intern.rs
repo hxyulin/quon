@@ -382,6 +382,20 @@ fn intern_profiles(
             }
             h
         });
+        let test_runner_handle = p.test_runner.as_deref().and_then(|name| {
+            let h = runners.lookup(name);
+            if h.is_none() {
+                diags.push(
+                    InternDiagnostic::error(format!(
+                        "profile '{}' references unknown test runner '{name}'; declare it with \
+                         `q.add(Qemu::new(..))`, `Command::new(..)` or `Plugin::new(..)`",
+                        p.name
+                    ))
+                    .with_optional_span(p.span.clone()),
+                );
+            }
+            h
+        });
         let _ = out.insert(
             p.name.clone(),
             ProfileDef {
@@ -396,6 +410,7 @@ fn intern_profiles(
                 lto: p.lto.clone(),
                 run_binary: run_binary_handle,
                 runner: runner_handle,
+                test_runner: test_runner_handle,
                 preset: p.preset.clone(),
                 config: p.config.clone(),
                 qemu_memory: p.qemu_memory,
@@ -985,6 +1000,7 @@ mod tests {
         );
         let dev = raw.profiles.lookup("dev").unwrap();
         raw.profiles.get_mut(dev).unwrap().runner = Some("board".into());
+        raw.profiles.get_mut(dev).unwrap().test_runner = Some("board".into());
         raw.profiles.insert(
             "other".into(),
             RawProfileDef {
@@ -1009,6 +1025,21 @@ mod tests {
             .get(model.profiles.lookup("dev").unwrap())
             .unwrap();
         assert_eq!(dev.runner, model.runners.lookup("board"));
+        assert_eq!(dev.test_runner, model.runners.lookup("board"));
         assert_eq!(model.runners.iter().count(), 1);
+    }
+
+    #[test]
+    fn unknown_test_runner_is_reported_during_interning() {
+        let mut raw = fixture_with_target_and_profile();
+        let dev = raw.profiles.lookup("dev").unwrap();
+        raw.profiles.get_mut(dev).unwrap().test_runner = Some("missing".into());
+        let (_, diagnostics) = intern(raw);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("profile 'dev' references unknown test runner 'missing'")
+        );
     }
 }

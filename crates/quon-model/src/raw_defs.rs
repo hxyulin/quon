@@ -60,6 +60,9 @@ pub struct RawProfileDef {
     pub run_binary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    /// Runner override for integration and boot tests; unset inherits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_runner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opt_level: Option<crate::OptLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +388,7 @@ mod tests {
             target: Some("x86_64".into()),
             run_binary: Some("kernel".into()),
             runner: Some("qemu".into()),
+            test_runner: Some("headless".into()),
             opt_level: Some(crate::OptLevel::Zero),
             debug_info: Some(true),
             debug_assertions: Some(true),
@@ -402,6 +406,7 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         let de: RawProfileDef = serde_json::from_str(&json).unwrap();
         assert_eq!(de.name, "dev");
+        assert_eq!(de.test_runner.as_deref(), Some("headless"));
         assert_eq!(de.inherits.as_deref(), Some("base"));
         assert_eq!(de.target.as_deref(), Some("x86_64"));
         assert_eq!(de.run_binary.as_deref(), Some("kernel"));

@@ -89,6 +89,7 @@ pub struct Profile {
     pub(crate) lto: Option<Lto>,
     pub(crate) preset: Option<String>,
     pub(crate) runner: Option<String>,
+    pub(crate) test_runner: Option<String>,
 }
 
 impl Profile {
@@ -109,6 +110,7 @@ impl Profile {
             lto: None,
             preset: None,
             runner: None,
+            test_runner: None,
         }
     }
 
@@ -186,6 +188,14 @@ impl Profile {
     /// example to boot the same kernel under BIOS and UEFI.
     pub fn runner(mut self, runner: &Runner) -> Self {
         self.runner = Some(runner.name.clone());
+        self
+    }
+
+    /// Use `runner` for integration and boot tests under `quon test`.
+    /// Inherits from the parent profile. When unset throughout the chain,
+    /// tests use the normal runner. `quon run` keeps using [`Self::runner`].
+    pub fn test_runner(mut self, runner: &Runner) -> Self {
+        self.test_runner = Some(runner.name.clone());
         self
     }
 }

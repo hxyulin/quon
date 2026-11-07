@@ -426,6 +426,7 @@ mod tests {
                 lto: None,
                 run_binary: None,
                 runner: None,
+                test_runner: None,
                 qemu_memory: None,
                 qemu_cores: None,
                 qemu_extra_args: Vec::new(),

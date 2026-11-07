@@ -106,7 +106,7 @@ pub fn run(ctx: CmdContext, jobs: Option<usize>, args: TestArgs, shell: &mut She
     // Declared integration tests that cannot run must fail the run, not
     // be skipped. Each boot test checks its own profile's runner.
     if has_integration {
-        quon_core::run::profile_runner(&ctx.model, &ctx.resolved)?;
+        quon_core::run::profile_test_runner(&ctx.model, &ctx.resolved)?;
     }
 
     // One build of the active profile serves the host and integration

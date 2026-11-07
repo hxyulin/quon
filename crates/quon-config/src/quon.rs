@@ -998,6 +998,7 @@ impl Lowering {
                 target: target.filter(|_| root).map(Into::into),
                 run_binary: run.filter(|_| root).map(|r| r.binary.clone()),
                 runner,
+                test_runner: p.test_runner.clone(),
                 opt_level,
                 debug_info: p.debug_info,
                 debug_assertions: p.debug_assertions,

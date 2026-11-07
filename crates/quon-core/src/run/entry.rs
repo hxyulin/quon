@@ -8,7 +8,9 @@
 //! itself comes from the runner (see [`super::runner`]); this file is
 //! the one spot where subprocesses get spawned.
 
-use super::runner::{Invocation, Runner, Runners, command_invocation, profile_runner};
+use super::runner::{
+    Invocation, Runner, Runners, command_invocation, profile_runner, profile_test_runner,
+};
 use crate::build_with_reporter;
 use crate::compile::CompileCtx;
 use crate::error::{Error, Result};
@@ -239,7 +241,11 @@ impl<'m> RunnerSession<'m> {
         resolved: &ResolvedConfig,
         opts: &RunOptions,
     ) -> Result<Self> {
-        let runner = profile_runner(model, resolved)?;
+        let runner = if opts.test {
+            profile_test_runner(model, resolved)?
+        } else {
+            profile_runner(model, resolved)?
+        };
         runner.require_plugin(opts.gdb, "--gdb")?;
         runner.require_plugin(opts.boot_mode_override.is_some(), "a boot mode flag")?;
         let plugin = match &runner {

@@ -23,6 +23,28 @@ fail with `profile '<name>' has no runner`. The exception is a
 [host profile](../configuration/projects-targets-profiles.md#host-profiles),
 which runs its binaries directly when it names no runner.
 
+## A separate test runner
+
+Use `Profile::test_runner(&runner)` when interactive runs and automated
+tests need different runners. For example, development can open a QEMU
+window and accept a normal close, while tests stay headless and expect
+the kernel's debug-exit status:
+
+```rust,ignore
+let qemu = Qemu::new("qemu-system-x86_64");
+let interactive = q.add(qemu.clone().display(DisplayMode::Default).success_exit_code(0));
+let headless = q.add(qemu.display(DisplayMode::None).success_exit_code(33));
+q.run(&kernel).runner(&interactive);
+q.add(Profile::dev().test_runner(&headless));
+```
+
+`quon test` uses the test runner for both integration images and boot
+suites. The setting inherits through profiles, and a child can override
+it. When no test runner is set, tests use the normal runner. Host tests
+continue to execute directly on the host. `quon run -p test` uses that
+profile's normal runner; set `.runner(&headless)` on the profile as well
+if manual runs should be headless.
+
 ## Several run entries
 
 A project with more than one binary to run, such as firmware for

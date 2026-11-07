@@ -81,6 +81,98 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// The normal command deliberately fails. Each test command prints its
+/// identity and exits with a different configured success status.
+fn use_separate_test_runner(fixture: &Path) {
+    let path = fixture.join("quon.rs");
+    let original = fs::read_to_string(&path).unwrap();
+    let replacement = r#"
+    let normal = q.add(Command::new(["sh", "-c", "echo NORMAL_RUN; exit 3"]));
+    let tests = q.add(Command::new(["sh", "-c", "echo TEST_ROOT; exit 7"]).success_exit_code(7));
+    q.run(&kernel).runner(&normal);
+    q.add(Profile::dev().test_runner(&tests));
+"#;
+    let text = original.replace("    q.run(&kernel).runner(&qemu);", replacement);
+    assert_ne!(text, original, "fixture declares its run entry");
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn test_runner_overrides_normal_runner_and_is_inherited_by_boot_profiles() {
+    let (_tmp, fixture) = setup_fixture();
+    use_separate_test_runner(&fixture);
+    let output = quon(&fixture, &["test", "--no-build"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "TEST_ROOT").count(),
+        3,
+        "{stdout}"
+    );
+    assert!(!stdout.contains("NORMAL_RUN"), "{stdout}");
+    assert!(stderr(&output).contains("integration 2 of 2, boot 1 of 1"));
+
+    let output = quon(&fixture, &["run", "--no-build"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("NORMAL_RUN"));
+    assert!(
+        stderr(&output).contains("exited with status 3"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn child_profile_can_override_its_inherited_test_runner() {
+    let (_tmp, fixture) = setup_fixture();
+    use_separate_test_runner(&fixture);
+    let path = fixture.join("quon.rs");
+    let original = fs::read_to_string(&path).unwrap();
+    let text = original.replace(
+        "let test = q.add(Profile::new(\"test\").inherits(&dev));",
+        r#"let child = q.add(Command::new(["sh", "-c", "echo TEST_CHILD; exit 9"]).success_exit_code(9));
+    let test = q.add(Profile::new("test").inherits(&dev).test_runner(&child));"#,
+    );
+    assert_ne!(text, original, "fixture declares its boot profile");
+    fs::write(path, text).unwrap();
+    let output = quon(&fixture, &["test", "--no-build"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "TEST_ROOT").count(),
+        2,
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "TEST_CHILD").count(),
+        1,
+        "{stdout}"
+    );
+}
+
+#[test]
+fn test_runner_can_be_used_without_a_normal_runner() {
+    let (_tmp, fixture) = setup_fixture();
+    use_separate_test_runner(&fixture);
+    let path = fixture.join("quon.rs");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        text.replace("q.run(&kernel).runner(&normal);", "q.run(&kernel);"),
+    )
+    .unwrap();
+    let output = quon(&fixture, &["test", "--no-build"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("integration 2 of 2, boot 1 of 1"));
+    let output = quon(&fixture, &["run", "--dry-run"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("profile 'dev' has no runner"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn dry_run_boots_each_test_from_its_own_esp() {
     let (_tmp, fixture) = setup_fixture();
