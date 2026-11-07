@@ -368,6 +368,9 @@ impl Quon {
 
     /// Read config options and presets from a `.kconfig` file, relative
     /// to the project root, after the script runs.
+    ///
+    /// Requires `quon-kconfig` on PATH, or its executable path in
+    /// `QUON_KCONFIG`. Inline `opt` declarations do not need the plugin.
     pub fn include_kconfig(&mut self, path: impl Into<PathBuf>) {
         self.kconfig.push(path.into());
     }

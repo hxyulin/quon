@@ -1,0 +1,23 @@
+[package]
+name = "quon-kconfig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Kconfig file frontend plugin for Quon."
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quon-model.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+quon-core.workspace = true
+quon-config.workspace = true
+tempfile = "3"
+temp-env = "0.3"

@@ -1,27 +1,8 @@
-//! `.kconfig` file parser and loader.
+//! The `.kconfig` file frontend for Quon.
 //!
-//! Quon config options can be declared in two equivalent ways:
-//!
-//! 1. **Inline in `quon.rs`** through the `quon_config` API
-//!    (`q.add(opt::bool("NAME"))` and the other `opt` functions).
-//! 2. **Externally in a `.kconfig` file** referenced from `quon.rs` via
-//!    `q.include_kconfig("options.kconfig")`.
-//!
-//! Both paths produce the same [`quon_model::ConfigOptionDef`] and
-//! [`quon_model::PresetDef`] shapes, so downstream resolution and codegen
-//! are unaware of the source format. The `.kconfig` form additionally
-//! populates [`quon_model::ConfigOptionDef::depends_on_expr`] and
-//! [`quon_model::ConfigOptionDef::visible_if_expr`] with full boolean
-//! expressions (`&&`, `||`, `!`, grouping), which the resolver evaluates
-//! semantically rather than as a flat AND-of-symbols.
-//!
-//! The module is split into four layers:
-//!
-//! - [`lexer`] — hand-rolled tokenizer producing `Token`s with spans.
-//! - `parser` (arrives in chunk K3) — recursive-descent parser over tokens.
-//! - `ast` (arrives in chunk K3) — pure data AST shape.
-//! - `lower` (arrives in chunk K6) — lowers the AST to model types,
-//!   reusing the existing conversion logic where practical.
+//! The library parses files and lowers declarations to `quon-model` types.
+//! The `quon-kconfig` executable serves the configuration frontend protocol;
+//! it does not depend on the build engine or resolve option values.
 
 pub mod ast;
 pub mod lexer;
@@ -32,16 +13,13 @@ pub mod parser;
 pub use loader::load_kconfig;
 pub use lower::Lowered;
 
-use crate::error::Diagnostic;
+use quon_model::diagnostic::Diagnostic;
 use quon_model::{Expr, SourceSpan};
 use std::path::Path;
 
 /// Parse a standalone boolean expression string using the same grammar
 /// the `.kconfig` parser accepts for `depends_on` / `visible_if`
 /// property values (full `&&`, `||`, `!`, `(...)` precedence).
-///
-/// This is how the Rhai builder exposes boolean-expression dependencies
-/// (`.depends_on_expr("A && !B")`) without duplicating the grammar.
 ///
 /// On success, returns the parsed [`Expr`]. On failure, returns a single
 /// [`Diagnostic`] attributed to `origin` — the source location of the

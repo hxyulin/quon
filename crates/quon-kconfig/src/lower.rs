@@ -28,18 +28,14 @@ use super::ast::{
     self, BindingTag, ConfigBlock, ConfigProp, Item, Literal, MenuBlock, PresetBlock, PresetProp,
     TypeTag,
 };
-use crate::error::Diagnostic;
+use quon_model::diagnostic::Diagnostic;
 use quon_model::{
     Binding, ConfigOptionDef, ConfigType, ConfigValue, Expr, PresetDef, SourceSpan, TristateVal,
 };
 use std::collections::BTreeMap;
 
 /// Result of lowering a single `.kconfig` file's AST into model types.
-#[derive(Debug, Clone, Default)]
-pub struct Lowered {
-    pub options: BTreeMap<String, ConfigOptionDef>,
-    pub presets: BTreeMap<String, PresetDef>,
-}
+pub type Lowered = quon_model::config_frontend::Declarations;
 
 /// Lower an AST file to the model representation.
 ///
@@ -55,6 +51,7 @@ pub fn lower(file: &ast::File) -> Result<Lowered, Vec<Diagnostic>> {
         Ok(Lowered {
             options: lw.options,
             presets: lw.presets,
+            ..Lowered::default()
         })
     } else {
         Err(lw.diagnostics)
@@ -543,8 +540,8 @@ fn describe_literal(lit: &Literal) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kconfig::lexer::lex;
-    use crate::kconfig::parser::parse;
+    use crate::lexer::lex;
+    use crate::parser::parse;
     use std::path::Path;
 
     fn lower_ok(src: &str) -> Lowered {

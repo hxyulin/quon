@@ -26,8 +26,8 @@
 //! - Errors are structured [`Diagnostic`]s with [`SourceSpan`]s, not
 //!   stringly-typed `"path:line:col: msg"` formats.
 
-use crate::error::Diagnostic;
 use quon_model::SourceSpan;
+use quon_model::diagnostic::Diagnostic;
 use std::path::{Path, PathBuf};
 
 /// A single lexed token with its source location.

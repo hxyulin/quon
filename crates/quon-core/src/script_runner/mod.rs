@@ -290,9 +290,7 @@ fn finalize(
             project_root.join(&kconfig_path)
         };
 
-        // load_kconfig returns its own Vec<Diagnostic> already in
-        // quon-core's Diagnostic form — pass through as-is.
-        let lowered = crate::kconfig::load_kconfig(&abs).map_err(Error::Diagnostics)?;
+        let lowered = crate::kconfig::load_kconfig(&abs)?;
 
         for (name, opt) in lowered.options {
             let (_, inserted) = raw.config_options.insert(name.clone(), opt);

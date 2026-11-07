@@ -13,7 +13,7 @@ use super::ast::{File as AstFile, Item};
 use super::lexer::lex;
 use super::lower::{Lowered, lower};
 use super::parser::parse;
-use crate::error::Diagnostic;
+use quon_model::diagnostic::Diagnostic;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +34,9 @@ pub fn load_kconfig(root: &Path) -> Result<Lowered, Vec<Diagnostic>> {
         return Err(diags);
     }
     let merged = AstFile { items: all_items };
-    lower(&merged)
+    let mut declarations = lower(&merged)?;
+    declarations.inputs = visited.into_iter().collect();
+    Ok(declarations)
 }
 
 fn load_recursive(

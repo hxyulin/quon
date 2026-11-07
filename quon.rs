@@ -15,6 +15,7 @@ use quon_config::prelude::*;
 /// Workspace packages whose tests `quon test` runs.
 const PACKAGES: &[&str] = &[
     "quon-model",
+    "quon-kconfig",
     "quon-config",
     "quon-core",
     "quon-runner",

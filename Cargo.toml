@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/quon-model",
+    "crates/quon-kconfig",
     "crates/quon-core",
     "crates/quon",
     "crates/quon-config",

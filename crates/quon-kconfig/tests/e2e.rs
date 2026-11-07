@@ -1,31 +1,4 @@
-//! K9 — end-to-end test for the `.kconfig` parser, loader, and resolver.
-//!
-//! This is the round-trip parity check between the two equivalent
-//! fixtures at:
-//!
-//! - `tests/fixtures/kconfig-minimal/` — declares its options through a
-//!   `.kconfig` file loaded via `load_kconfig()`. Also exercises menus,
-//!   the `source` directive, and a boolean expression in `depends_on`.
-//! - `tests/fixtures/kconfig-builder-equiv/` — declares the same options
-//!   through the inline `opt::*` declarations, omitting the
-//!   features the legacy builder cannot express (`||`/`!`).
-//!
-//! For the AND-of-symbols subset both forms can express, every option's
-//! resolved value should match. The test loads both fixtures, runs the
-//! resolver, and asserts equality option-by-option.
-//!
-//! # Why this lives in `quon-core/tests/`
-//!
-//! It's a pure in-process test of the parse → load → lower → resolve
-//! pipeline. It does not spawn the `quon` binary. Stage 2: the
-//! fixture-driven tests now call `load_build_model`, which prefers
-//! `quon.rs` and therefore requires rustc — they are `#[ignore]`-gated
-//! with a probe-or-skip guard. The inline builder test
-//! (`depends_on_expr_honours_or_semantics`) constructs the model in-
-//! process via `Quon` and stays ungated. The CLI integration tests in
-//! `quon/tests/integration.rs` are reserved for behavior that
-//! actually shells out to the binary; this test would be misleading
-//! there because nothing about the CLI is being exercised.
+//! File frontend and inline declarations resolve to the same configuration.
 
 use quon_core::model::ResolvedValue;
 use std::path::{Path, PathBuf};
@@ -81,8 +54,8 @@ fn kconfig_loader_round_trips_against_builder() {
     // Load both fixture models. Stage 2: load_build_model prefers .rs
     // over the legacy format — the kconfig fixture's load_kconfig() call
     // is wired through the .rs harness.
-    let kconfig_model = quon_core::load_build_model(&kconfig_dir).expect("load kconfig fixture");
-    let builder_model = quon_core::load_build_model(&builder_dir).expect("load builder fixture");
+    let kconfig_model = load_model(&kconfig_dir).expect("load kconfig fixture");
+    let builder_model = load_model(&builder_dir).expect("load builder fixture");
 
     // Resolve both with the default profile and no overrides.
     let kconfig_resolved =
@@ -125,7 +98,7 @@ fn kconfig_loader_resolves_boolean_expression_form() {
     // referenced symbols as an implicit AND of two requirements
     // (`LOG_ENABLED` AND `DEBUG`), wrongly disabling FANCY_FEATURE.
     let (_tmp, kconfig_dir) = fixture_copy("kconfig-minimal");
-    let model = quon_core::load_build_model(&kconfig_dir).expect("load kconfig fixture");
+    let model = load_model(&kconfig_dir).expect("load kconfig fixture");
     let resolved =
         quon_core::resolve_config(&model, "default", None, &kconfig_dir, None).expect("resolve");
     // Pin the intermediate values explicitly so that editing the
@@ -193,5 +166,35 @@ fn depends_on_expr_honours_or_semantics() {
         resolved.options.get("DEP"),
         Some(&ResolvedValue::Bool(true)),
         "DEP should stay on because A || B holds (A is on)"
+    );
+}
+
+fn load_model(root: &Path) -> quon_core::Result<quon_model::BuildModel> {
+    temp_env::with_var(
+        "QUON_KCONFIG",
+        Some(env!("CARGO_BIN_EXE_quon-kconfig")),
+        || quon_core::load_build_model(root),
+    )
+}
+
+#[test]
+#[ignore]
+fn file_options_conflicting_with_inline_declarations_are_rejected() {
+    let (_tmp, root) = fixture_copy("kconfig-minimal");
+    let script = root.join("quon.rs");
+    let source = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        &script,
+        source.replace(
+            "q.include_kconfig",
+            "q.add(opt::bool(\"DEBUG\"));\n    q.include_kconfig",
+        ),
+    )
+    .unwrap();
+    let error = load_model(&root).unwrap_err().to_string();
+    assert!(error.contains("DEBUG"), "{error}");
+    assert!(
+        error.contains("conflicts with an existing declaration"),
+        "{error}"
     );
 }

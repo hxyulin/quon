@@ -5,6 +5,8 @@
 //! to depend on without dragging in the build engine.
 
 pub mod build_model;
+pub mod config_frontend;
+pub mod diagnostic;
 pub mod handle;
 pub mod intern;
 pub mod kconfig;

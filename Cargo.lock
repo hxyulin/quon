@@ -727,6 +727,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "quon-kconfig"
+version = "0.1.1"
+dependencies = [
+ "quon-config",
+ "quon-core",
+ "quon-model",
+ "serde_json",
+ "temp-env",
+ "tempfile",
+]
+
+[[package]]
 name = "quon-model"
 version = "0.1.1"
 dependencies = [

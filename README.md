@@ -63,6 +63,9 @@ crates in flight, and `Finished` with the profile and cache counts.
 - Each builtin target you build for (`rustup target add <triple>`),
   and the `rust-src` component for targets Quon builds a sysroot for.
 - QEMU, only for a QEMU runner.
+- `quon-kconfig`, only for projects using `q.include_kconfig(...)`.
+  Install it with `cargo install --git https://github.com/hxyulin/quon.git quon-kconfig`,
+  or set `QUON_KCONFIG` to its executable path.
 
 **Install:**
 

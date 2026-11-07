@@ -32,7 +32,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 |-------|---------|
 | `quon-config` | Rust API that `quon.rs` build scripts use to declare a project |
 | `quon-model` | Data types shared across the build pipeline |
-| `quon-core` | Engine, compiler, scheduler, cache, vendor, kconfig |
+| `quon-core` | Engine, compiler, scheduler, cache, vendor, option resolution |
+| `quon-kconfig` | `.kconfig` file parser and configuration frontend executable |
 | `quon-runner` | Runner plugin protocol: request and reply types, `serve()` |
 | `quon-runner-qemu` | The QEMU runner plugin: argv, boot modes, OVMF |
 | `quon` | `clap`-based CLI (`quon build`, `run`, `vendor`, ...) |

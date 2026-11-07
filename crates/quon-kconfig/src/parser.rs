@@ -1,5 +1,5 @@
 //! Recursive-descent parser over the token stream produced by
-//! [`crate::kconfig::lexer::lex`].
+//! [`crate::lexer::lex`].
 //!
 //! # Error philosophy
 //!
@@ -27,7 +27,7 @@ use super::ast::{
     SourceDecl, TypeTag,
 };
 use super::lexer::{Token, TokenKind};
-use crate::error::Diagnostic;
+use quon_model::diagnostic::Diagnostic;
 use quon_model::{Expr, SourceSpan};
 
 /// Parse a token stream into an [`ast::File`](super::ast::File).
@@ -49,7 +49,7 @@ pub fn parse(tokens: &[Token]) -> Result<File, Vec<Diagnostic>> {
 
 /// Parse a standalone boolean expression (the same grammar accepted by
 /// `depends_on`/`visible_if` property values) from a pre-lexed token
-/// stream. Used by [`crate::kconfig::parse_bool_expr`] so the Rhai
+/// stream. Used by [`crate::parse_bool_expr`] so the Rhai
 /// builder can reuse the kconfig expression grammar without duplicating
 /// it.
 ///
@@ -833,7 +833,7 @@ fn merge_spans(a: &SourceSpan, b: &SourceSpan) -> SourceSpan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kconfig::lexer::lex;
+    use crate::lexer::lex;
     use std::path::Path;
 
     fn parse_ok(src: &str) -> File {

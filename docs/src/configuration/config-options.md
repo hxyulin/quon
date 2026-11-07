@@ -105,27 +105,67 @@ workspace dependencies don't.
 
 ## Kconfig files
 
-For projects with many configuration options, you can load them from a
-Linux-style Kconfig file instead of (or in addition to) declaring them inline:
+For projects with many configuration options, the `quon-kconfig` plugin
+loads options and presets from Quon's brace-based `.kconfig` syntax.
+Install it alongside Quon:
+
+```sh
+cargo install --git https://github.com/hxyulin/quon.git quon-kconfig
+# From a checkout:
+cargo install --path crates/quon-kconfig
+```
+
+Declare a file in `quon.rs`:
 
 ```rust,ignore
 q.include_kconfig("options.kconfig");
 ```
 
-The path is relative to the project root. Quon reads the file after
-the script runs.
+The path is relative to the project root. After the script runs, Quon
+invokes `quon-kconfig` from PATH, or the executable named by
+`QUON_KCONFIG`. Projects using only inline options need no plugin.
 
 ### Supported Kconfig syntax
 
-Quon's Kconfig parser supports the standard constructs:
+```text
+config DEBUG: bool {
+    default = false
+    help = "Enable debug output"
+}
 
-- **Entries**: `config`, `menuconfig`
-- **Grouping**: `menu` / `endmenu`
-- **Types**: `bool`, `int`, `string`, `tristate`
-- **Properties**: `default`, `depends on`, `select`, `help`
-- **Includes**: `source` for pulling in other Kconfig files
-- **Expressions**: full `&&`, `||`, `!` grammar in conditions
+config TRACE: bool {
+    default = false
+    depends_on = DEBUG
+}
+
+source "./more.kconfig"
+
+preset "debug" {
+    DEBUG = true
+}
+```
+
+The syntax supports nested `menu` blocks, typed options, ranges,
+choices, presets, and `&&`, `||`, `!` expressions. A `source` path is
+relative to its containing file. Each canonical file is read once per
+load, including when files form a diamond or include cycle.
 
 Kconfig options and options declared with `opt::*` share one
 namespace. You can declare some options inline and load others from
 Kconfig files, as long as no name repeats.
+
+### Plugin boundary
+
+The plugin reads one JSON request from stdin and writes one JSON
+response to stdout. The versioned request and response types live in
+`quon_model::config_frontend`. A request contains an absolute root
+file path. A successful response contains option definitions, presets,
+and a sorted list of canonical input paths. Source errors return
+structured diagnostics with file spans. Protocol failures use stderr
+and a failing exit status.
+
+Quon invokes the plugin on every model evaluation, so edits to nested
+includes take effect without a separate cache invalidation step. Core
+checks for conflicts with inline declarations, resolves options and
+presets, applies overrides, and generates the config crate. Those
+operations do not depend on the file parser.
