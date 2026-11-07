@@ -317,6 +317,63 @@ fn quon_clippy_lints_every_crate() {
     );
 }
 
+/// A project with a build step and an ESP that copies its output:
+/// - `quon clippy` lints the step's tool but runs neither the step nor
+///   the ESP, since the tool is only linted, not linked;
+/// - `quon build` runs the step and puts its output in the ESP.
+#[test]
+#[ignore]
+fn quon_clippy_skips_build_steps_and_esps() {
+    if !rustc_available("quon_clippy_skips_build_steps_and_esps") {
+        return;
+    }
+    if !clippy_driver_available() {
+        eprintln!("quon_clippy_skips_build_steps_and_esps: skipped, clippy-driver not found");
+        return;
+    }
+    let (_tmp, fixture) = setup();
+    seed_sysroot(&fixture);
+    fs::create_dir_all(fixture.join("crates/tool/src")).expect("mkdir tool");
+    fs::write(
+        fixture.join("crates/tool/src/main.rs"),
+        "fn main() {\n    let out = std::env::var(\"QUON_OUTPUT_PATH\").unwrap();\n    \
+         std::fs::write(out, b\"made by the tool\").unwrap();\n}\n",
+    )
+    .expect("write tool");
+    let config = fixture.join("quon.rs");
+    let text = fs::read_to_string(&config).expect("read quon.rs");
+    let run = "    q.run(&kernel).runner(&qemu);";
+    assert!(text.contains(run), "the fixture's quon.rs changed");
+    let text = text.replace(
+        run,
+        &format!(
+            "    let tool = q.add(Crate::bin(\"tool\", \"crates/tool\").edition(Edition::E2021));\n\
+             \x20   let step = q.add(BuildStep::new(\"made\", \"made.bin\").tool(&tool));\n\
+             \x20   q.add(Esp::new(\"boot\").add(&kernel, \"kernel\").add(&step, \"made.bin\"));\n\
+             {run}"
+        ),
+    );
+    fs::write(&config, text).expect("write quon.rs");
+
+    let linted = quon_ok(&fixture, &["clippy"]);
+    assert!(
+        !linted.contains("build step") && !linted.contains("Assembling esp"),
+        "clippy must not run the step or assemble the ESP:\n{linted}"
+    );
+    assert!(
+        counts(&linted, "linted").0 > 0,
+        "clippy linted nothing:\n{linted}"
+    );
+
+    let built = quon_ok(&fixture, &["build"]);
+    let copied = fixture.join("build/cross/x86_64-unknown-none/dev/esp/boot/made.bin");
+    assert_eq!(
+        fs::read(&copied).unwrap_or_default(),
+        b"made by the tool",
+        "build must run the step and copy its output into the ESP:\n{built}"
+    );
+}
+
 fn clippy_driver_available() -> bool {
     if let Some(path) = std::env::var_os("CLIPPY_DRIVER") {
         return Path::new(&path).is_file();

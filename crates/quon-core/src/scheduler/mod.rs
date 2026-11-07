@@ -19,7 +19,7 @@ mod merged;
 mod results;
 pub mod worker;
 
-pub use dag::{Dag, DagNode, NodeId, build_dag};
+pub use dag::{Dag, DagNode, NodeId, build_dag, build_dag_with};
 pub use merged::{EntryPipeline, execute_entries};
 pub use results::NodeData;
 pub use worker::{
@@ -682,7 +682,8 @@ impl Prepared {
         vendor_ctx: &VendorBuildContext,
     ) -> Result<Self> {
         let units = crate::unit::lower(model, resolved, vendor_ctx)?;
-        let dag = build_dag(resolved, model, &units)?;
+        let packaging = ctx.driver() == crate::compile::DriverKind::Rustc;
+        let dag = build_dag_with(resolved, model, &units, packaging)?;
         let node_of_unit = results::node_of_unit(&dag, &units);
         let script_cfgs = probe_script_cfgs(ctx, model, resolved, &units)?;
         let results = (0..dag.len()).map(|_| OnceLock::new()).collect();

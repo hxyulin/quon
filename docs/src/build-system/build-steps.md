@@ -31,6 +31,10 @@ The tool runs with no arguments. It reads its inputs from the
 environment and writes its output to the path in `QUON_OUTPUT_PATH`,
 which no input or `env` entry may use as its name.
 
+`quon check` and `quon clippy` lint the tool but do not run the step,
+since they emit metadata only and the tool is not linked. They skip
+ESPs and images for the same reason.
+
 ## When a step reruns
 
 A build step is cached like a crate compile. It reruns when one of

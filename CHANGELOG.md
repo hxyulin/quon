@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is assembled after the step runs, and copies the output again when it
   changes. A kernel can ship a generated file, such as an initramfs,
   for the bootloader to load.
+- `quon check` and `quon clippy` no longer run build steps or assemble
+  ESPs and images. They emit metadata only, so a step's tool was not
+  an executable, and any project with a build step failed to lint.
 
 ### Added (git dependencies)
 

@@ -226,6 +226,22 @@ impl Default for Dag {
 /// to make progress at scheduling time (the worker pool detects deadlock and
 /// returns an error).
 pub fn build_dag(resolved: &ResolvedConfig, model: &BuildModel, units: &UnitGraph) -> Result<Dag> {
+    build_dag_with(resolved, model, units, true)
+}
+
+/// Like [`build_dag`], but with `packaging` false it leaves out every ESP,
+/// image and build step, as `quon check` and `quon clippy` need.
+///
+/// Those builds emit metadata only, so a build step's tool is not an
+/// executable, and an ESP or image would pack metadata files instead of
+/// binaries. Nothing compiled reads their outputs: `artifact_env` names
+/// crates only. So leaving them out loses nothing a lint needs.
+pub fn build_dag_with(
+    resolved: &ResolvedConfig,
+    model: &BuildModel,
+    units: &UnitGraph,
+    packaging: bool,
+) -> Result<Dag> {
     let mut dag = Dag::new();
 
     let insert_target = |dag: &mut Dag, t: Handle<TargetDef>, config: bool| {
@@ -249,14 +265,16 @@ pub fn build_dag(resolved: &ResolvedConfig, model: &BuildModel, units: &UnitGrap
     for (id, _) in units.runs() {
         dag.insert_node(DagNode::RunBuildScript(id));
     }
-    for (h, _) in model.esps.iter() {
-        dag.insert_node(DagNode::Esp(h));
-    }
-    for (h, _) in model.images.iter() {
-        dag.insert_node(DagNode::Image(h));
-    }
-    for (h, _) in model.build_steps.iter() {
-        dag.insert_node(DagNode::BuildStep(h));
+    if packaging {
+        for (h, _) in model.esps.iter() {
+            dag.insert_node(DagNode::Esp(h));
+        }
+        for (h, _) in model.images.iter() {
+            dag.insert_node(DagNode::Image(h));
+        }
+        for (h, _) in model.build_steps.iter() {
+            dag.insert_node(DagNode::BuildStep(h));
+        }
     }
     for (_, pipeline) in model.pipelines.iter() {
         for step in &pipeline.stages {
@@ -289,7 +307,7 @@ pub fn build_dag(resolved: &ResolvedConfig, model: &BuildModel, units: &UnitGrap
 /// | `Compile(u)` | `Sysroot(t)` if the unit links the sysroot; `ConfigCrate(t)` if it links the config crate; `Compile` of each dep unit and each order dep (`artifact_deps`); `RunBuildScript(r)` if the unit has a build-script run |
 /// | `RunBuildScript(r)` | `Compile` of the script; `Sysroot(t)` when the owner is a cross unit that links the sysroot, because probe-style scripts compile against it; the runs of the owner's direct deps whose package declares `links`, whose metadata the script reads as `DEP_<LINKS>_*` |
 /// | `ConfigCrate(t)` | `Sysroot(t)` |
-/// | `Esp(e)` | `Compile` of each entry's source crate |
+/// | `Esp(e)` | `Compile` of each entry's source crate; `BuildStep` of each build-step entry |
 /// | `Image(i)` | per entry and raw write: crate name → `Compile`, else build-step name → `BuildStep`; ESP name → `Esp`. Host files have no node |
 /// | `BuildStep(s)` | `Compile` of the runner and of each crate input |
 /// | `Rule(r)` | the rule of the previous rule-bearing stage in each pipeline that uses `r`, and `Compile` of every declared crate in the stage's input groups |
@@ -2055,6 +2073,15 @@ mod tests {
             "BuildStep → Esp edge missing, so the ESP could copy the output before it exists"
         );
         assert_eq!(*dag.in_degree.get(&esp_id).unwrap(), 1);
+
+        // Check and clippy leave packaging out, since their tool is not
+        // an executable. The runner is still linted.
+        let units = crate::unit::lower(&model, &resolved, &VendorBuildContext::new()).unwrap();
+        let lint = build_dag_with(&resolved, &model, &units, false).unwrap();
+        assert!(!lint.node_index.contains_key(&DagNode::BuildStep(bs_h)));
+        assert!(!lint.node_index.contains_key(&DagNode::Esp(esp_h)));
+        let runner_node = DagNode::Compile(units.unit_of(runner_h).unwrap());
+        assert!(lint.node_index.contains_key(&runner_node));
     }
 
     // -----------------------------------------------------------------------
