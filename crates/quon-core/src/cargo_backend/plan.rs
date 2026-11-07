@@ -23,6 +23,28 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
         return Ok(());
     }
     let mut metadata = None;
+    let ordinary_tests: Vec<_> = raw
+        .host_tests
+        .iter()
+        .filter(|name| !raw.host_test_features.contains_key(*name))
+        .cloned()
+        .collect();
+    let mixed_doctests = if ordinary_tests.len() > 1 {
+        let metadata = metadata_for(&mut metadata, &project.join(&workspace.dir))?;
+        let mut settings = BTreeSet::new();
+        for name in &ordinary_tests {
+            settings.extend(
+                member(metadata, name)?
+                    .targets
+                    .iter()
+                    .filter(|t| is_library(t))
+                    .map(|t| t.doctest),
+            );
+        }
+        settings.len() > 1
+    } else {
+        false
+    };
     let mut domains: BTreeMap<String, Vec<RawCrateDef>> = BTreeMap::new();
     for root in roots {
         let group = raw
@@ -40,6 +62,15 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
     let mut replaced = BTreeSet::new();
     let mut outputs = Vec::new();
     for (domain, roots) in domains {
+        // Direct host tests may also need a root's ordinary library. Keep
+        // those roots direct too, rather than publishing the same crate twice.
+        if domain == "host" && mixed_doctests {
+            raw.direct_builds.insert(
+                domain,
+                "host-test libraries mix enabled and disabled doctests".into(),
+            );
+            continue;
+        }
         if let Some(reason) = direct_preflight(raw, &domain, &roots) {
             raw.direct_builds.insert(domain, reason);
             continue;
@@ -191,6 +222,11 @@ pub(crate) fn plan(raw: &mut RawBuildModel, project: &Path) -> Result<()> {
                 ));
                 break;
             }
+        }
+        // `cargo test --doc` forces disabled doctests. Selecting fewer roots
+        // changes feature unification, so keep mixed groups on the direct path.
+        if reason.is_none() && name == "host-tests" && mixed_doctests {
+            reason = Some("host-test libraries mix enabled and disabled doctests".into());
         }
         if let Some(reason) = reason {
             raw.direct_builds.insert(name, reason);

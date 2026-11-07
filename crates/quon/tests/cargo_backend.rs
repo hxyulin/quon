@@ -73,6 +73,50 @@ pub fn config(q: &mut Quon) -> Result<()> {
 
 #[test]
 #[ignore]
+fn disabled_doctests_preserve_the_host_feature_domain() {
+    let root = project();
+    write(
+        root.path(),
+        "app/Cargo.toml",
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n[lib]\ndoctest=false\n[dependencies]\nhelper={path='../helper'}\n[features]\ndefault=['helper/extra']\n",
+    );
+    write(
+        root.path(),
+        "app/src/lib.rs",
+        "/// ```\n/// compile_error!(\"disabled doctest ran\");\n/// ```\npub fn app() {}\n#[test] fn unit_test_runs() {}\n",
+    );
+    write(
+        root.path(),
+        "helper/Cargo.toml",
+        "[package]\nname='helper'\nversion='0.1.0'\nedition='2024'\n[features]\nextra=[]\n",
+    );
+    write(
+        root.path(),
+        "helper/src/lib.rs",
+        "/// ```\n/// assert!(helper::EXTRA);\n/// ```\npub const EXTRA: bool=cfg!(feature=\"extra\");\npub fn value() -> &'static str { \"first\" }\n#[test] fn feature_from_other_root_is_enabled() { assert!(EXTRA); }\n",
+    );
+    let config = fs::read_to_string(root.path().join("quon.rs"))
+        .unwrap()
+        .replace(
+            "    q.run(&app);",
+            "    q.run(&app);\n    q.host_tests().packages([\"app\", \"helper\"]);",
+        );
+    write(root.path(), "quon.rs", &config);
+    let (stdout, stderr) = run(root.path(), &["test", "--host"]);
+    assert!(
+        stdout.contains("test unit_test_runs ... ok"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("test feature_from_other_root_is_enabled ... ok"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stderr.contains("helper (doctests)"), "{stderr}");
+    assert!(!stderr.contains("app (doctests)"), "{stderr}");
+}
+
+#[test]
+#[ignore]
 fn cargo_owns_freshness_and_publishes_predictable_outputs() {
     let root = project();
     let (stdout, first) = run(root.path(), &["run"]);
