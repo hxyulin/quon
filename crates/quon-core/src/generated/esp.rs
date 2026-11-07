@@ -1,9 +1,10 @@
 //! ESP assembly helper.
 //!
 //! An [`EspDef`] declares a list of `(source, dest_path)` pairs. A
-//! source is a crate's primary output, a host file, or a pinned
-//! download (fetched here through [`crate::download`]). At build time,
-//! after every referenced source crate has compiled, the `EspBuild`
+//! source is a crate's primary output, a build step's output, a host
+//! file, or a pinned download (fetched here through
+//! [`crate::download`]). At build time, after every referenced crate
+//! has compiled and every referenced build step has run, the `EspBuild`
 //! scheduler node calls [`ensure_esp`] to copy each source into the
 //! configured destination inside the ESP directory.
 //!
@@ -137,6 +138,21 @@ pub fn ensure_esp(
                     let _ = writeln!(stdout, "  Downloaded {} ({})", def.name, def.url);
                 }
                 (path, def.name.as_str(), &b"download"[..])
+            }
+            EspEntrySource::BuildStep(h) => {
+                let name = model
+                    .build_steps
+                    .get(*h)
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("<unknown>");
+                let path = artifacts.get_build_step(*h).ok_or_else(|| {
+                    Error::Compile(format!(
+                        "scheduler: EspBuild('{}') build step '{}' has no output in \
+                         ArtifactMap (DAG edge missing or ran out of order?)",
+                        esp.name, name
+                    ))
+                })?;
+                (path.to_path_buf(), name, &b"build-step"[..])
             }
         };
         entries.push(ResolvedEntry {
@@ -692,6 +708,58 @@ mod tests {
             msg.contains("ArtifactMap") || msg.contains("DAG edge"),
             "error must mention the missing-artifact condition: {msg}"
         );
+    }
+
+    #[test]
+    fn ensure_esp_copies_a_build_step_output_and_recopies_after_a_rerun() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_ctx(tmp.path());
+        let source_path = tmp.path().join("bootloader.efi");
+        std::fs::write(&source_path, b"efi").unwrap();
+        let step_output = tmp.path().join("initramfs.cpio");
+        std::fs::write(&step_output, b"archive v1").unwrap();
+
+        let (mut model, resolved, eh) = make_model_with_esp(tmp.path(), &source_path);
+        let runner = model.crates.lookup("bootloader").unwrap();
+        let (step, _) = model.build_steps.insert(
+            "initramfs".into(),
+            quon_model::BuildStepDef {
+                name: "initramfs".into(),
+                runner,
+                inputs: BTreeMap::new(),
+                env: BTreeMap::new(),
+                output: "initramfs.cpio".into(),
+                span: None,
+            },
+        );
+        model.esps.get_mut(eh).unwrap().entries.push(EspEntry {
+            source: EspEntrySource::BuildStep(step),
+            dest_path: "boot/initramfs".into(),
+        });
+        let mut artifacts = ArtifactMap::new();
+        artifacts.insert(runner, source_path);
+        artifacts.set_build_step(step, step_output.clone());
+
+        let run = || {
+            ensure_esp(
+                &ctx,
+                &model,
+                &resolved,
+                eh,
+                &artifacts,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+            .unwrap()
+        };
+        let (esp_dir, _) = run();
+        let dest = esp_dir.join("boot/initramfs");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"archive v1");
+        assert!(run().1, "an unchanged output must be cached");
+
+        std::fs::write(&step_output, b"archive v2").unwrap();
+        assert!(!run().1, "a changed output must be copied again");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"archive v2");
     }
 
     #[test]

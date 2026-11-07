@@ -308,6 +308,8 @@ pub enum RawEspSource {
     File(String),
     /// A pinned download, by name.
     Download(String),
+    /// A build step's output, by step name.
+    BuildStep(String),
 }
 
 /// Raw form of [`crate::build_model::BuildStepDef`].

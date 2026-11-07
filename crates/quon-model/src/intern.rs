@@ -88,17 +88,19 @@ pub fn intern(raw: RawBuildModel) -> (BuildModel, Vec<InternDiagnostic>) {
         .bootloader
         .as_ref()
         .map(|b| intern_bootloader(b, &model.crates, &mut diags));
-    intern_esps(
-        &raw.esps,
-        &model.crates,
-        &model.downloads,
-        &mut model.esps,
-        &mut diags,
-    );
     intern_build_steps(
         &raw.build_steps,
         &model.crates,
         &mut model.build_steps,
+        &mut diags,
+    );
+    // After the build steps, which ESP entries may name.
+    intern_esps(
+        &raw.esps,
+        &model.crates,
+        &model.downloads,
+        &model.build_steps,
+        &mut model.esps,
         &mut diags,
     );
     intern_pipelines(
@@ -526,6 +528,7 @@ fn intern_esps(
     raw: &Arena<RawEspDef>,
     crates: &Arena<CrateDef>,
     downloads: &Arena<DownloadDef>,
+    build_steps: &Arena<BuildStepDef>,
     out: &mut Arena<EspDef>,
     diags: &mut Vec<InternDiagnostic>,
 ) {
@@ -566,6 +569,19 @@ fn intern_esps(
                             return None;
                         };
                         EspEntrySource::Download(h)
+                    }
+                    RawEspSource::BuildStep(name) => {
+                        let Some(h) = build_steps.lookup(name) else {
+                            diags.push(
+                                InternDiagnostic::error(format!(
+                                    "esp(\"{}\").add: build step '{}' does not exist in the model",
+                                    e.name, name
+                                ))
+                                .with_optional_span(e.span.clone()),
+                            );
+                            return None;
+                        };
+                        EspEntrySource::BuildStep(h)
                     }
                 };
                 Some(EspEntry {
@@ -845,6 +861,66 @@ mod tests {
         let h = model.downloads.lookup("limine/BOOTX64.EFI").unwrap();
         assert_eq!(esp.entries.len(), 1);
         assert_eq!(esp.entries[0].source, EspEntrySource::Download(h));
+    }
+
+    #[test]
+    fn intern_resolves_esp_build_steps_and_drops_undeclared_ones() {
+        let mut raw = fixture_with_target_and_profile();
+        raw.groups.insert(
+            "k".into(),
+            RawGroupDef {
+                name: "k".into(),
+                target: "x86_64-unknown-none".into(),
+                ..Default::default()
+            },
+        );
+        raw.crates.insert(
+            "tool".into(),
+            RawCrateDef {
+                name: "tool".into(),
+                group: "k".into(),
+                ..Default::default()
+            },
+        );
+        raw.build_steps.insert(
+            "initramfs".into(),
+            RawBuildStepDef {
+                name: "initramfs".into(),
+                runner: "tool".into(),
+                inputs: BTreeMap::new(),
+                env: BTreeMap::new(),
+                output: "initramfs.cpio".into(),
+                span: None,
+            },
+        );
+        let entry = |source| crate::raw_defs::RawEspEntry {
+            source,
+            dest_path: "x".into(),
+        };
+        raw.esps.insert(
+            "default".into(),
+            RawEspDef {
+                name: "default".into(),
+                entries: vec![
+                    entry(RawEspSource::BuildStep("initramfs".into())),
+                    entry(RawEspSource::BuildStep("missing".into())),
+                ],
+                span: None,
+            },
+        );
+        let (model, diags) = intern(raw);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].message.contains("build step 'missing'"),
+            "{diags:?}"
+        );
+        let esp = model
+            .esps
+            .get(model.esps.lookup("default").unwrap())
+            .unwrap();
+        let h = model.build_steps.lookup("initramfs").unwrap();
+        assert_eq!(esp.entries.len(), 1);
+        assert_eq!(esp.entries[0].source, EspEntrySource::BuildStep(h));
     }
 
     #[test]

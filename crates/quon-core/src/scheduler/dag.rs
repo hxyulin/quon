@@ -25,8 +25,8 @@
 use crate::error::{Error, Result};
 use crate::unit::{DepTarget, Platform, RunId, UnitGraph, UnitId, UnitOrigin};
 use quon_model::{
-    BuildModel, BuildStepDef, BuildStepInput, CrateDef, EspDef, Handle, ImageDef, ImageSource,
-    ResolvedConfig, RuleDef, TargetDef,
+    BuildModel, BuildStepDef, BuildStepInput, CrateDef, EspDef, EspEntrySource, Handle, ImageDef,
+    ImageSource, ResolvedConfig, RuleDef, TargetDef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -357,7 +357,11 @@ pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNo
                     .iter()
                     // Host-file entries exist before quon runs; the ESP
                     // node checks their freshness itself.
-                    .filter_map(|e| e.source.crate_handle().and_then(compile_of))
+                    .filter_map(|e| match e.source {
+                        EspEntrySource::Crate(h) => compile_of(h),
+                        EspEntrySource::BuildStep(h) => Some(DagNode::BuildStep(h)),
+                        EspEntrySource::File(_) | EspEntrySource::Download(_) => None,
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -2001,6 +2005,56 @@ mod tests {
                 .unwrap_or(false),
             "BuildStep → Image edge missing — unified artifact namespace not wired"
         );
+    }
+
+    #[test]
+    fn esp_waits_for_the_build_steps_it_copies() {
+        use quon_model::{EspDef, EspEntry};
+
+        let mut model = BuildModel::default();
+        let th = make_target(&mut model, "x86_64-cross");
+        let runner_h = make_host_crate(&mut model, "mkinitramfs");
+        let (bs_h, _) = model.build_steps.insert(
+            "initramfs".into(),
+            BuildStepDef {
+                name: "initramfs".into(),
+                runner: runner_h,
+                inputs: BTreeMap::new(),
+                env: BTreeMap::new(),
+                output: "initramfs.cpio".into(),
+                span: None,
+            },
+        );
+        let (esp_h, _) = model.esps.insert(
+            "default".into(),
+            EspDef {
+                name: "default".into(),
+                entries: vec![EspEntry {
+                    source: EspEntrySource::BuildStep(bs_h),
+                    dest_path: "boot/initramfs".into(),
+                }],
+                span: None,
+            },
+        );
+        let resolved = make_resolved(
+            th,
+            vec![ResolvedCrateRef {
+                handle: runner_h,
+                target: th,
+                host: true,
+            }],
+        );
+        let dag = test_dag(&resolved, &model, &VendorBuildContext::new()).expect("dag built");
+
+        let bs_id = *dag.node_index.get(&DagNode::BuildStep(bs_h)).unwrap();
+        let esp_id = *dag.node_index.get(&DagNode::Esp(esp_h)).unwrap();
+        assert!(
+            dag.edges_out
+                .get(&bs_id)
+                .is_some_and(|outs| outs.contains(&esp_id)),
+            "BuildStep → Esp edge missing, so the ESP could copy the output before it exists"
+        );
+        assert_eq!(*dag.in_degree.get(&esp_id).unwrap(), 1);
     }
 
     // -----------------------------------------------------------------------

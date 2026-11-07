@@ -1379,6 +1379,8 @@ pub enum EspEntrySource {
     File(String),
     /// A pinned download (see [`DownloadDef`]).
     Download(Handle<DownloadDef>),
+    /// A build step's output file (see [`BuildStepDef`]).
+    BuildStep(Handle<BuildStepDef>),
 }
 
 impl EspEntrySource {
@@ -1386,7 +1388,7 @@ impl EspEntrySource {
     pub fn crate_handle(&self) -> Option<Handle<CrateDef>> {
         match self {
             Self::Crate(h) => Some(*h),
-            Self::File(_) | Self::Download(_) => None,
+            Self::File(_) | Self::Download(_) | Self::BuildStep(_) => None,
         }
     }
 }

@@ -1031,10 +1031,13 @@ impl Lowering {
                 Source::Artifact(a) if a.kind == ArtifactKind::Download => {
                     RawEspSource::Download(a.name.clone())
                 }
+                Source::Artifact(a) if a.kind == ArtifactKind::BuildStep => {
+                    RawEspSource::BuildStep(a.name.clone())
+                }
                 Source::File(path) => RawEspSource::File(path.clone()),
                 other => {
                     self.error(format!(
-                        "esp '{}': {} can't go in an ESP; add a crate, download or file",
+                        "esp '{}': {} can't go in an ESP; add a crate, build step, download or file",
                         e.name,
                         describe_source(other)
                     ));
@@ -1644,14 +1647,17 @@ mod tests {
     }
 
     #[test]
-    fn esp_takes_crates_downloads_and_files() {
+    fn esp_takes_crates_build_steps_downloads_and_files() {
         let (raw, errors) = lower(|q| {
             let boot = q.add(Package::new("boot"));
+            let tool = q.add(Package::new("tool").target(&Target::host()));
+            let step = q.add(BuildStep::new("initramfs", "initramfs.cpio").tool(&tool));
             let efi = q.add(Download::limine("v11.4.1", "BOOTX64.EFI", ""));
             let disk = q.add(Image::new("disk"));
             q.add(
                 Esp::new("esp")
                     .add(&boot, "EFI/BOOT/BOOTX64.EFI")
+                    .add(&step, "boot/initramfs")
                     .add(&efi, "limine.efi")
                     .add("limine.conf", "limine.conf")
                     .add(&disk, "disk.img")
@@ -1664,6 +1670,7 @@ mod tests {
             sources,
             [
                 RawEspSource::Crate("boot".into()),
+                RawEspSource::BuildStep("initramfs".into()),
                 RawEspSource::Download("limine/BOOTX64.EFI".into()),
                 RawEspSource::File("limine.conf".into()),
             ]

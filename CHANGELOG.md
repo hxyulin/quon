@@ -26,6 +26,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Profile::qemu_boot_mode` are removed. See
   [`docs/src/migration/config-to-quon.md`](docs/src/migration/config-to-quon.md).
 
+### Added (build steps in ESPs)
+
+- `Esp::add` takes a build step's output, as `Image::add` does. The ESP
+  is assembled after the step runs, and copies the output again when it
+  changes. A kernel can ship a generated file, such as an initramfs,
+  for the bootloader to load.
+
 ### Added (git dependencies)
 
 - **Git dependencies build from Cargo's checkouts.** Quon maps a git

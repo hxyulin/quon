@@ -48,6 +48,8 @@ crate's output can go:
 - `.artifact_env(var, &step)` on a package or crate, to embed the file
   at compile time;
 - `.input(var, &step)` on another build step;
+- `Esp::add`, to put the file in an ESP, such as an initramfs that
+  the bootloader loads;
 - `Image::add`, `Partition::add` and `Image::raw_write`, to put the
   file in a disk image.
 
