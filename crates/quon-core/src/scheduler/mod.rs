@@ -199,11 +199,6 @@ fn dispatch_compile(
     // The DAG gives a unit that links the sysroot an edge from its
     // target's Sysroot node, so the sysroot has finished by now.
     let u = units.get(unit);
-    if let Some(build) = crate::cargo_backend::output_build(model, units, unit) {
-        return view
-            .cargo_output(build, &u.name)
-            .ok_or_else(|| Error::Compile(format!("Cargo output {} was not published", u.name)));
-    }
     let sysroot_dir: Option<&Path> = match (u.sysroot, u.platform) {
         (true, Platform::Cross(t)) => Some(view.sysroot(t).ok_or_else(|| {
             Error::Compile(format!(
@@ -718,7 +713,7 @@ impl Prepared {
         let units = crate::unit::lower(model, resolved, vendor_ctx)?;
         let packaging = ctx.driver() == crate::compile::DriverKind::Rustc;
         let dag = build_dag_with(resolved, model, &units, packaging)?;
-        let node_of_unit = results::node_of_unit(&dag, &units);
+        let node_of_unit = results::node_of_unit(&dag, &units, model);
         let script_cfgs = probe_script_cfgs(ctx, model, resolved, &units)?;
         let results = (0..dag.len()).map(|_| OnceLock::new()).collect();
         Ok(Self {
@@ -770,6 +765,15 @@ fn summarize(dag: &DagType, results: &[OnceLock<NodeResult>], model: &BuildModel
     let mut summary = BuildSummary::default();
     for (node, slot) in dag.nodes.iter().zip(results) {
         let Some(result) = slot.get() else { continue };
+        if let NodeData::Cargo { outputs, .. } = &result.data {
+            for (_, fresh) in outputs.values() {
+                if *fresh {
+                    summary.cached += 1;
+                } else {
+                    summary.built += 1;
+                }
+            }
+        }
         if counted(*node, model) {
             if result.was_cached {
                 summary.cached += 1;

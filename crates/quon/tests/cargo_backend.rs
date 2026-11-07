@@ -90,6 +90,13 @@ fn cargo_owns_freshness_and_publishes_predictable_outputs() {
         quon_core::BuildLayout::new(root.path().join("build"), "cargo-backend"),
         std::sync::Arc::new(quon_core::RustcInfo::probe().unwrap()),
     );
+    let units = quon_core::unit::lower(&model, &resolved, &Default::default()).unwrap();
+    let dag = quon_core::build_dag(&resolved, &model, &units).unwrap();
+    assert_eq!(
+        dag.nodes,
+        [quon_core::scheduler::DagNode::Cargo(0)],
+        "Cargo outputs need no forwarding compile jobs"
+    );
     let outputs = quon_core::crate_outputs(&ctx, &model, &resolved).unwrap();
     let binary = outputs.values().next().unwrap();
     assert!(binary.is_file(), "predicted output {binary:?}");

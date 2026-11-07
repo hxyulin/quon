@@ -167,7 +167,25 @@ pub fn execute_entries(
         ..BuildSummary::default()
     };
     for (group, members) in groups.iter().enumerate() {
-        let (e, _) = members[0];
+        let (e, local) = members[0];
+        if let Some(result) = prepared[e].results[local as usize].get()
+            && let super::NodeData::Cargo { outputs, .. } = &result.data
+        {
+            for (name, (_, fresh)) in outputs {
+                let cached = *fresh
+                    && members.iter().all(|&(entry, id)| {
+                        prepared[entry].results[id as usize].get().is_some_and(|r| {
+                            matches!(&r.data, super::NodeData::Cargo { outputs, .. }
+                            if outputs.get(name).is_some_and(|(_, fresh)| *fresh))
+                        })
+                    });
+                if cached {
+                    summary.cached += 1;
+                } else {
+                    summary.built += 1;
+                }
+            }
+        }
         if counted(dag.nodes[group], entries[e].model) {
             if merged.was_cached(group as NodeId) {
                 summary.cached += 1;
@@ -194,16 +212,6 @@ fn merge_key(
             crate::cargo_backend::key(&model.cargo_builds[b])?,
             resolved.profile.name
         ),
-        DagNode::Compile(u) if crate::cargo_backend::output_build(model, &p.units, u).is_some() => {
-            let b = crate::cargo_backend::output_build(model, &p.units, u)
-                .expect("guarded Cargo output");
-            format!(
-                "cargo-output\0{}\0{}\0{}",
-                crate::cargo_backend::key(&model.cargo_builds[b])?,
-                resolved.profile.name,
-                p.units.get(u).name
-            )
-        }
         DagNode::Compile(u) => format!(
             "compile\0{}",
             p.units.cache_key(u, &ctx.layout, model, resolved)?

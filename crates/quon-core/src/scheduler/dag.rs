@@ -266,8 +266,9 @@ pub fn build_dag_with(
     for (id, _) in units.iter() {
         if let Some(build) = crate::cargo_backend::output_build(model, units, id) {
             dag.insert_node(DagNode::Cargo(build));
+        } else {
+            dag.insert_node(DagNode::Compile(id));
         }
-        dag.insert_node(DagNode::Compile(id));
     }
     for (id, _) in units.runs() {
         dag.insert_node(DagNode::RunBuildScript(id));
@@ -324,8 +325,14 @@ pub fn build_dag_with(
 /// a vendored dep is a `Compile` → `Compile` edge, resolved in
 /// [`crate::unit::lower`]. Vendored units link the sysroot but not the
 /// config crate.
+/// The job that publishes this unit, which may publish several named outputs.
+pub(crate) fn unit_node(model: &BuildModel, units: &UnitGraph, id: UnitId) -> DagNode {
+    crate::cargo_backend::output_build(model, units, id)
+        .map_or(DagNode::Compile(id), DagNode::Cargo)
+}
+
 pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNode> {
-    let compile_of = |h: Handle<CrateDef>| units.unit_of(h).map(DagNode::Compile);
+    let compile_of = |h: Handle<CrateDef>| units.unit_of(h).map(|u| unit_node(model, units, u));
     // Names are looked up in the unified artifact namespace: a crate
     // first, then a build step. Validate rejects name collisions, so at
     // most one resolves. A crate that exists but is gated out of this
@@ -341,9 +348,6 @@ pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNo
         DagNode::Sysroot(_) => Vec::new(),
         DagNode::ConfigCrate(t) => vec![DagNode::Sysroot(t)],
         DagNode::Compile(id) => {
-            if let Some(build) = crate::cargo_backend::output_build(model, units, id) {
-                return vec![DagNode::Cargo(build)];
-            }
             let unit = units.get(id);
             let mut out = Vec::new();
             if let Platform::Cross(t) = unit.platform {
@@ -356,16 +360,16 @@ pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNo
             }
             for dep in &unit.deps {
                 if let DepTarget::Unit(d) = dep.target {
-                    out.push(DagNode::Compile(d));
+                    out.push(unit_node(model, units, d));
                 }
             }
-            out.extend(unit.order_deps.iter().map(|&d| DagNode::Compile(d)));
+            out.extend(unit.order_deps.iter().map(|&d| unit_node(model, units, d)));
             out.extend(units.build_script_of(id).map(DagNode::RunBuildScript));
             out
         }
         DagNode::RunBuildScript(r) => {
             let run = units.run(r);
-            let mut out = vec![DagNode::Compile(run.script)];
+            let mut out = vec![unit_node(model, units, run.script)];
             let owner = units.get(run.owner);
             if let (true, Platform::Cross(t)) = (owner.sysroot, owner.platform) {
                 out.push(DagNode::Sysroot(t));
@@ -453,7 +457,7 @@ pub fn inputs(node: DagNode, units: &UnitGraph, model: &BuildModel) -> Vec<DagNo
                                     .get(h)
                                     .is_some_and(|c| step.inputs.contains(&c.group))
                             {
-                                out.push(DagNode::Compile(id));
+                                out.push(unit_node(model, units, id));
                             }
                         }
                     }

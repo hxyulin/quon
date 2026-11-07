@@ -11,7 +11,7 @@ use super::dag::{Dag, DagNode, NodeId};
 use crate::build_script::BuildScriptOutput;
 use crate::compile::extern_map::ArtifactLookup;
 use crate::unit::{RunId, UnitGraph, UnitId};
-use quon_model::{BuildStepDef, CrateDef, EspDef, Handle, ImageDef, TargetDef};
+use quon_model::{BuildModel, BuildStepDef, CrateDef, EspDef, Handle, ImageDef, TargetDef};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -58,31 +58,19 @@ pub(crate) struct ResultView<'a> {
     dag: &'a Dag,
     results: &'a [OnceLock<NodeResult>],
     units: &'a UnitGraph,
-    /// `NodeId` of each unit's `Compile` node, indexed by `UnitId`.
+    /// `NodeId` of each unit's publishing node, indexed by `UnitId`.
     node_of_unit: &'a [NodeId],
 }
 
-/// `NodeId` of each unit's `Compile` node, indexed by `UnitId`.
-pub(crate) fn node_of_unit(dag: &Dag, units: &UnitGraph) -> Vec<NodeId> {
+/// `NodeId` of each unit's publishing node, indexed by `UnitId`.
+pub(crate) fn node_of_unit(dag: &Dag, units: &UnitGraph, model: &BuildModel) -> Vec<NodeId> {
     units
         .iter()
-        .map(|(id, _)| dag.node_index[&DagNode::Compile(id)])
+        .map(|(id, _)| dag.node_index[&super::dag::unit_node(model, units, id)])
         .collect()
 }
 
 impl<'a> ResultView<'a> {
-    pub(crate) fn cargo_output(&self, build: usize, name: &str) -> Option<NodeResult> {
-        let NodeData::Cargo { outputs, .. } = &self.node(DagNode::Cargo(build))?.data else {
-            return None;
-        };
-        let (path, fresh) = outputs.get(name)?;
-        Some(NodeResult {
-            primary: path.clone(),
-            was_cached: *fresh,
-            data: NodeData::None,
-        })
-    }
-
     pub(crate) fn new(
         dag: &'a Dag,
         results: &'a [OnceLock<NodeResult>],
@@ -124,7 +112,11 @@ impl ArtifactLookup for ResultView<'_> {
         self.unit(self.units.unit_of(h)?)
     }
     fn unit(&self, u: UnitId) -> Option<&Path> {
-        self.unit_result(u)?.primary.as_deref()
+        let result = self.unit_result(u)?;
+        match &result.data {
+            NodeData::Cargo { outputs, .. } => outputs.get(&self.units.get(u).name)?.0.as_deref(),
+            _ => result.primary.as_deref(),
+        }
     }
     fn build_script(&self, r: RunId) -> Option<&BuildScriptOutput> {
         match &self.node(DagNode::RunBuildScript(r))?.data {
