@@ -1186,8 +1186,8 @@ mod tests {
 
     mod vendored {
         use super::*;
+        use crate::vendor::cross::graph::{CrateId, CrateKind};
         use crate::vendor::cross::graph::{VendorBuildScript, VendorCrateBuild, VendorDepEdge};
-        use crate::vendor::cross::metadata::{CrateId, CrateKind};
 
         fn build(name: &str, target: TargetSpec, kind: CrateKind) -> VendorCrateBuild {
             VendorCrateBuild {

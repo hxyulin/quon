@@ -17,6 +17,8 @@ quon-model.workspace = true
 # The runner plugin protocol: `quon run` and `quon test` ask a runner
 # plugin, such as QEMU, for the command that starts a binary.
 quon-runner.workspace = true
+cargo_metadata = "0.23"
+tempfile = "3"
 fs2 = "0.4"
 # In-process FAT12/16/32 formatter + writer. Used by the `image()`
 # scheduler node to assemble bootable disk images from compiled
@@ -30,7 +32,7 @@ serde_json = "1"
 sha2 = "0.10"
 # Content hash of file inputs in fingerprint records; see `cache::hash`.
 blake3 = "1"
-thiserror = "1"
+thiserror = "2"
 toml = "0.8"
 walkdir = "2"
 # Parses `[target.'cfg(...)'.dependencies]` keys and matches them
@@ -63,7 +65,6 @@ toml = "0.8"
 [dev-dependencies]
 # Tests build models through the quon.rs DSL in process.
 quon-config.workspace = true
-tempfile = "3"
 # Scoped, safe wrapper for env var mutation in tests. Uses a global
 # mutex internally so the unsafe `std::env::set_var` (Rust 1.80+) is
 # isolated to one place. Keeps our test code free of `unsafe` blocks

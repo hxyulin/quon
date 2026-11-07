@@ -41,7 +41,7 @@ use std::path::Path;
 /// user-visible — cargo only needs *something* here to satisfy the
 /// `[package]` table. Quon never publishes this crate and cargo
 /// vendor does not care about the name.
-const WORKSPACE_PACKAGE_NAME: &str = "quon-vendor-workspace";
+pub(super) const WORKSPACE_PACKAGE_NAME: &str = "quon-vendor-workspace";
 
 /// Stub `lib.rs` contents. Cargo requires the target file to exist;
 /// the contents are irrelevant because cargo vendor only reads

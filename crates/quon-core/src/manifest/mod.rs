@@ -157,37 +157,40 @@ pub fn dump_packages(set: &PackageSet) -> String {
 /// The members of the Cargo workspace at `root`, for
 /// `CargoWorkspace::members` in `quon.rs`, sorted by name.
 ///
-/// Registry sources are not looked up: the answer names only member
-/// packages and their dependencies' package names, and the loader
-/// records an unmapped registry edge instead of failing. A stale
-/// `vendor/` or a missing `Cargo.lock` therefore cannot stop the script.
+/// Cargo supplies workspace inheritance and target discovery through
+/// `metadata --no-deps --offline`. No dependency resolution, downloads,
+/// lockfile updates or registry-source lookups are needed.
 pub fn script_members(root: &Path) -> crate::error::Result<Vec<quon_model::WorkspaceMember>> {
-    let sources = sources::RegistrySources::new(Default::default(), "");
-    let set = workspace::load_workspace(root, &sources)?;
-    let members = set.members.iter().map(|&i| {
-        let package = &set.packages[i];
-        let dir = package.manifest_dir();
-        // Members live under the root, which the loader canonicalized,
-        // as it did their manifest paths.
-        let relative = dir.strip_prefix(&set.root).unwrap_or(dir);
-        let mut path = relative
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        if path.is_empty() {
-            path = ".".into();
-        }
-        let dependencies = package
-            .deps
-            .iter()
-            .filter(|d| d.kind == workspace::DepKind::Normal)
-            .map(|d| d.package.clone())
-            .collect();
-        quon_model::WorkspaceMember::new(package.name().to_owned(), path, dependencies)
-    });
-    // `set.members` is already sorted by name, but the order is part
-    // of what quon.rs sees, so it should not rest on the loader's.
+    let metadata = crate::cargo::workspace_metadata(root)?;
+    let ids: std::collections::BTreeSet<_> = metadata.workspace_members.iter().collect();
+    let members = metadata
+        .packages
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .map(|package| {
+            let dir = package
+                .manifest_path
+                .parent()
+                .unwrap_or(&metadata.workspace_root);
+            let relative = dir.strip_prefix(&metadata.workspace_root).unwrap_or(dir);
+            let path = if relative.as_str().is_empty() {
+                "."
+            } else {
+                relative.as_str()
+            };
+            let dependencies = package
+                .dependencies
+                .iter()
+                .filter(|d| d.kind == cargo_metadata::DependencyKind::Normal)
+                .map(|d| d.name.to_string())
+                .collect();
+            quon_model::WorkspaceMember::new(
+                package.name.to_string(),
+                path.to_owned(),
+                dependencies,
+            )
+        });
+    // Cargo's output order is not an API: scripts see stable name order.
     let mut members: Vec<_> = members.collect();
     members.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(members)
@@ -197,6 +200,13 @@ pub fn script_members(root: &Path) -> crate::error::Result<Vec<quon_model::Works
 mod tests {
     use super::*;
 
+    fn script_members(root: &Path) -> crate::error::Result<Vec<quon_model::WorkspaceMember>> {
+        // Other tests replace CARGO. Hold the same lock while MetadataCommand
+        // reads it, without changing the compiler's chosen Cargo executable.
+        let unchanged: [(&str, Option<&str>); 0] = [];
+        temp_env::with_vars(unchanged, || super::script_members(root))
+    }
+
     fn write(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -205,6 +215,24 @@ mod tests {
 
     fn package(name: &str, deps: &str) -> String {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n{deps}")
+    }
+
+    #[test]
+    fn script_members_does_not_resolve_registry_edges_or_write_a_lockfile() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "Cargo.toml",
+            &package(
+                "app",
+                "[dependencies]\nunavailable = { version = \"=99999.0.0\", optional = true }\n",
+            ),
+        );
+        write(tmp.path(), "src/lib.rs", "");
+        let members = script_members(tmp.path()).unwrap();
+        assert_eq!(members[0].name, "app");
+        assert!(members[0].depends_on("unavailable"));
+        assert!(!tmp.path().join("Cargo.lock").exists());
     }
 
     #[test]

@@ -28,7 +28,7 @@
 //! rustfmt itself when invoked from the project root.
 
 use crate::error::{Diagnostic, Error, Result};
-use quon_model::{BuildModel, CrateType, ResolvedConfig};
+use quon_model::{BuildModel, ResolvedConfig};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,11 +92,8 @@ pub fn run_fmt(
             )));
         }
 
-        // Find every .rs file under the crate dir. Deterministic
-        // sorted order so the rustfmt argv (and any error message
-        // referencing it) is reproducible across runs.
-        let mut files = collect_rs_files(&crate_dir);
-        files.sort();
+        // Stable file order makes the invocation reproducible.
+        let files = collect_rs_files(&crate_dir)?;
         if files.is_empty() {
             summary.skipped.push(crate_def.name.clone());
             continue;
@@ -109,11 +106,6 @@ pub fn run_fmt(
         if check_mode {
             cmd.arg("--check");
         }
-        // Proc-macro crates and bins format the same way as libs;
-        // crate_type doesn't affect rustfmt invocation. We keep the
-        // crate_type read for documentation only.
-        let _ = (CrateType::Lib, crate_def.crate_type);
-
         for f in &files {
             cmd.arg(f);
         }
@@ -133,15 +125,12 @@ pub fn run_fmt(
 
         if output.status.success() {
             summary.formatted += 1;
-        } else if check_mode {
-            // In --check mode, rustfmt exits non-zero when files are
-            // unformatted. That's a normal "needs fixing" outcome, not
-            // an error — record it and continue so we report every
-            // unformatted crate in one run.
+        } else if check_mode && output.status.code() == Some(1) && output.stderr.is_empty() {
+            // A formatting diff is exit 1 without an error on stderr.
+            // Preserve syntax and invocation errors in the other branch.
             summary.unformatted.push(crate_def.name.clone());
         } else {
-            // Non-check mode: rustfmt failure is a hard error (e.g.
-            // syntax error in a source file).
+            // Preserve failures in either mode, including syntax errors.
             return Err(Error::Diagnostics(vec![
                 Diagnostic::error(format!(
                     "rustfmt failed on crate '{}': exit={:?}",
@@ -170,42 +159,25 @@ fn resolve_rustfmt() -> PathBuf {
     PathBuf::from("rustfmt")
 }
 
-/// Recursively collect every `.rs` file under `dir`. Hand-rolled
-/// rather than pulling in `walkdir` because the traversal here is
-/// trivial and we don't otherwise depend on it. Hidden directories
-/// (those starting with `.`) and `target/` are skipped — they
-/// shouldn't contain user-authored sources.
-fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    walk(dir, &mut out);
-    out
-}
-
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        // Skip hidden dirs/files and `target/` so we don't try to
-        // rustfmt our own build output if it lands inside the source
-        // tree.
-        if name_str.starts_with('.') || name_str == "target" {
-            continue;
+/// Recursively collect source files in stable order and surface traversal errors.
+fn collect_rs_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
+        e.depth() == 0 || {
+            let name = e.file_name().to_string_lossy();
+            !name.starts_with('.') && name != "target"
         }
-        let ty = match entry.file_type() {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        if ty.is_dir() {
-            walk(&path, out);
-        } else if ty.is_file() && path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
+    }) {
+        let entry = entry.map_err(|e| Error::Io {
+            path: e.path().unwrap_or(dir).to_path_buf(),
+            source: std::io::Error::other(e.to_string()),
+        })?;
+        if entry.file_type().is_file() && entry.path().extension().is_some_and(|e| e == "rs") {
+            files.push(entry.into_path());
         }
     }
+    files.sort();
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -215,6 +187,42 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn missing_source_directory_is_an_error() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let error = collect_rs_files(&missing).unwrap_err().to_string();
+        assert!(error.contains("missing"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_mode_keeps_formatter_errors() {
+        use quon_config::{Crate, Quon};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("app/src")).unwrap();
+        fs::write(dir.path().join("app/src/lib.rs"), "").unwrap();
+        let formatter = dir.path().join("rustfmt");
+        fs::write(
+            &formatter,
+            "#!/bin/sh\necho 'syntax error in app/src/lib.rs' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&formatter, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut q = Quon::new();
+        q.project("fmt-test", "0.1.0");
+        q.add(Crate::new("app", "app", quon_model::CrateType::Lib));
+        let (model, diagnostics) = quon_model::intern(q.into_raw().unwrap());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let resolved = crate::config::resolve(&model, "dev", None, dir.path(), None).unwrap();
+        let error = temp_env::with_var("RUSTFMT", Some(&formatter), || {
+            run_fmt(&model, &resolved, dir.path(), true).unwrap_err()
+        })
+        .to_string();
+        assert!(error.contains("syntax error in app/src/lib.rs"), "{error}");
+    }
+
+    #[test]
     fn collect_rs_files_finds_nested_sources() {
         let dir = tempdir().expect("tempdir");
         fs::create_dir_all(dir.path().join("src/inner")).unwrap();
@@ -222,7 +230,7 @@ mod tests {
         fs::write(dir.path().join("src/inner/mod.rs"), "// b").unwrap();
         fs::write(dir.path().join("src/inner/util.rs"), "// c").unwrap();
         fs::write(dir.path().join("README.md"), "ignored").unwrap();
-        let mut files = collect_rs_files(dir.path());
+        let mut files = collect_rs_files(dir.path()).unwrap();
         files.sort();
         // Sorted by full path, not basename: `src/inner/...` comes
         // before `src/lib.rs` because "inner" < "lib" lexically.
@@ -250,7 +258,7 @@ mod tests {
         fs::write(dir.path().join("target/debug/leftover.rs"), "skip").unwrap();
         fs::write(dir.path().join(".git/HEAD.rs"), "skip").unwrap();
         fs::write(dir.path().join("real.rs"), "keep").unwrap();
-        let files = collect_rs_files(dir.path());
+        let files = collect_rs_files(dir.path()).unwrap();
         let names: Vec<String> = files
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())

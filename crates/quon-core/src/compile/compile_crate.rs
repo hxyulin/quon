@@ -2352,11 +2352,11 @@ mod tests {
     fn vendor_unit(
         name: &str,
         target: TargetSpec,
-        kind: crate::vendor::cross::metadata::CrateKind,
+        kind: crate::vendor::cross::graph::CrateKind,
         deps: &[(&str, TargetSpec)],
     ) -> crate::vendor::cross::graph::VendorCrateBuild {
+        use crate::vendor::cross::graph::CrateId;
         use crate::vendor::cross::graph::{VendorCrateBuild, VendorDepEdge};
-        use crate::vendor::cross::metadata::CrateId;
         VendorCrateBuild {
             crate_id: CrateId {
                 name: name.into(),
@@ -2428,7 +2428,7 @@ mod tests {
 
     #[test]
     fn vendored_host_proc_macro_uses_host_profile_and_plain_rustc() {
-        use crate::vendor::cross::metadata::CrateKind;
+        use crate::vendor::cross::graph::CrateKind;
         let tmp = tempfile::tempdir().unwrap();
         // Under `quon check`, vendored units still get plain rustc and a
         // full emit: dependents need the real dylib.
@@ -2483,7 +2483,7 @@ mod tests {
 
     #[test]
     fn vendored_cross_lib_links_sysroot_deps_and_transitive_dirs() {
-        use crate::vendor::cross::metadata::CrateKind;
+        use crate::vendor::cross::graph::CrateKind;
         let tmp = tempfile::tempdir().unwrap();
         let ctx = make_ctx(tmp.path(), "/usr/bin/rustc");
         let mut model = BuildModel::default();

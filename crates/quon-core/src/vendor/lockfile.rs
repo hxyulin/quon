@@ -26,10 +26,8 @@
 //!
 //! # Atomic writes
 //!
-//! [`VendorLock::save_atomic`] uses the same `<path>.tmp.<pid>.<nonce>`
-//!     + fsync + rename pattern as
-//!     [`crate::cache::manifest::CacheManifest::save_atomic`], for the same
-//!     reasons.
+//! [`VendorLock::save_atomic`] writes beside the destination, flushes the file,
+//! and atomically replaces the old lock. Failed writes remove their temporary files.
 //!
 //! # Why vendor freshness is not in the unified cache
 //!
@@ -53,8 +51,7 @@
 
 use crate::error::{Diagnostic, Error, Result};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// What rustc crate kind cargo emitted for a vendored package.
@@ -67,7 +64,7 @@ use std::path::{Path, PathBuf};
 ///   *consumer* is a kernel crate.
 ///
 /// Other kinds (`bin`, `cdylib`, `staticlib`, ...) are filtered out
-/// upstream in `vendor::cross::metadata` and never make it into a
+/// upstream in `vendor::cross::graph` and never make it into a
 /// `VendorLockPackage`. If we ever need to track them, add a variant
 /// here rather than smuggling them through `Lib`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -265,23 +262,13 @@ impl VendorLock {
 
     /// Write the lock to `path` atomically.
     ///
-    /// Serialises to TOML, writes to `<path>.tmp.<pid>.<nonce>`,
+    /// Serialises to TOML, writes to a temporary file beside the lock,
     /// fsyncs, then renames into place. Creates the parent directory
     /// on demand. Always stamps the current schema version regardless
-    /// of whatever the caller left in `self.version` — same rationale
-    /// as [`crate::cache::manifest::CacheManifest::save_atomic`].
+    /// of whatever the caller left in `self.version`.
     ///
     /// A header comment is prepended to discourage hand-editing.
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| Error::Io {
-                path: parent.to_path_buf(),
-                source: e,
-            })?;
-        }
-
         // Shallow view with the current version stamped in. Can't mutate
         // `&self`, and we don't want callers to see this field flip
         // behind their back.
@@ -297,62 +284,8 @@ impl VendorLock {
             source: std::io::Error::other(e),
         })?;
 
-        let file_name = path
-            .file_name()
-            .ok_or_else(|| Error::Config(format!("quon.lock path has no filename: {path:?}")))?;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let tmp_path = path.with_file_name(format!(
-            "{}.tmp.{}.{}",
-            file_name.to_string_lossy(),
-            std::process::id(),
-            nonce,
-        ));
-
-        // Wrap the write/fsync/rename body in an IIFE so we have a
-        // single cleanup point — see the equivalent in
-        // `CacheManifest::save_atomic`.
-        let tmp_for_body = tmp_path.clone();
-        let result: Result<()> = (|| {
-            {
-                let file = File::create(&tmp_for_body).map_err(|e| Error::Io {
-                    path: tmp_for_body.clone(),
-                    source: e,
-                })?;
-                let mut writer = BufWriter::new(file);
-                writer
-                    .write_all(HEADER_COMMENT.as_bytes())
-                    .map_err(|e| Error::Io {
-                        path: tmp_for_body.clone(),
-                        source: e,
-                    })?;
-                writer.write_all(body.as_bytes()).map_err(|e| Error::Io {
-                    path: tmp_for_body.clone(),
-                    source: e,
-                })?;
-                let file = writer.into_inner().map_err(|e| Error::Io {
-                    path: tmp_for_body.clone(),
-                    source: std::io::Error::other(e.to_string()),
-                })?;
-                file.sync_all().map_err(|e| Error::Io {
-                    path: tmp_for_body.clone(),
-                    source: e,
-                })?;
-            }
-            fs::rename(&tmp_for_body, path).map_err(|e| Error::Io {
-                path: path.to_path_buf(),
-                source: e,
-            })?;
-            Ok(())
-        })();
-
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-
-        result
+        let bytes = format!("{HEADER_COMMENT}{body}");
+        crate::files::write_atomic(path, bytes.as_bytes(), crate::files::Durability::Sync)
     }
 }
 

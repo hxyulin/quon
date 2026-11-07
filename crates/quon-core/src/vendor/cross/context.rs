@@ -148,7 +148,7 @@ impl VendorBuildContext {
 mod tests {
     use super::*;
     use crate::vendor::cross::graph::VendorCrateBuild;
-    use crate::vendor::cross::metadata::{CrateId, CrateKind};
+    use crate::vendor::cross::graph::{CrateId, CrateKind};
     use quon_model::{Handle, TargetDef};
     use std::path::PathBuf;
 

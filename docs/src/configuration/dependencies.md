@@ -96,6 +96,12 @@ quon vendor --offline    # No network access (lockfile must exist)
 4. On subsequent builds, Quon automatically registers vendored crates into the
    build model and compiles them with `rustc` alongside your project crates.
 
+For cross-target dependencies, Cargo metadata supplies the locked source
+locations. Quon loads the generated workspace through the same package
+loader and feature resolver as `q.cargo_workspace(...)`. Host proc macros
+and build dependencies resolve their features separately from target
+libraries. Both forms then use the same compilation-unit pipeline.
+
 ### Build scripts
 
 A dependency built for a cross target (`.target(&kernel)`) is compiled by
@@ -142,8 +148,8 @@ By default, Quon reads their sources from Cargo's registry cache. When
 `Cargo.lock` changes, Quon runs `cargo fetch --locked` and then `cargo
 metadata --locked --offline` to learn where each package lives. It caches
 the result in `build/cargo-sources.json`. A build with an unchanged
-`Cargo.lock` and `CARGO_HOME` runs no Cargo command. Quon never edits
-`Cargo.lock`.
+`Cargo.lock` and `CARGO_HOME` needs no Cargo command for source lookup.
+Quon never edits `Cargo.lock`.
 
 To build offline or from an archived tree, vendor the sources:
 

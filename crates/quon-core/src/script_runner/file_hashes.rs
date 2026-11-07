@@ -95,17 +95,7 @@ impl FileHashes {
         }
         let bytes = serde_json::to_vec(&self.entries)
             .map_err(|e| Error::Config(format!("serialize file hash memo: {e}")))?;
-        let tmp = self
-            .path
-            .with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&tmp, bytes).map_err(|e| Error::Io {
-            path: tmp.clone(),
-            source: e,
-        })?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| Error::Io {
-            path: self.path.clone(),
-            source: e,
-        })?;
+        crate::files::write_atomic(&self.path, &bytes, crate::files::Durability::Cache)?;
         self.dirty = false;
         Ok(())
     }

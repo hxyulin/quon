@@ -854,7 +854,7 @@ mod tests {
         deps: Vec<crate::vendor::cross::graph::VendorDepEdge>,
     ) -> crate::vendor::cross::graph::VendorCrateBuild {
         use crate::vendor::cross::graph::VendorCrateBuild;
-        use crate::vendor::cross::metadata::{CrateId, CrateKind};
+        use crate::vendor::cross::graph::{CrateId, CrateKind};
         VendorCrateBuild {
             crate_id: CrateId {
                 name: name.into(),
@@ -919,8 +919,8 @@ mod tests {
 
     #[test]
     fn dispatch_compile_without_finished_dep_errors() {
+        use crate::vendor::cross::graph::CrateId;
         use crate::vendor::cross::graph::VendorDepEdge;
-        use crate::vendor::cross::metadata::CrateId;
         let mut vendor_ctx = VendorBuildContext::new();
         vendor_ctx
             .add(vendor_lib("dep", TargetSpec::Host, vec![]))

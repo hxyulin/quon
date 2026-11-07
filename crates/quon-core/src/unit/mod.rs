@@ -74,7 +74,7 @@ use crate::compile::compile_utils::{
 };
 use crate::error::{Error, Result};
 use crate::vendor::cross::context::{VendorBuildContext, VendorBuildId};
-use crate::vendor::cross::metadata::CrateKind;
+use crate::vendor::cross::graph::CrateKind;
 use quon_model::{
     BuildModel, CargoLint, CargoPackageSource, CargoUnitDef, CrateDef, CrateType, DepResolution,
     ExternalArtifactKey, Handle, ResolvedConfig, TargetDef, TargetSpec,
@@ -1449,8 +1449,8 @@ fn assign_host_profile(units: &mut [BuildUnit]) {
 mod tests {
     use super::*;
     use crate::scheduler::{DagNode, build_dag};
+    use crate::vendor::cross::graph::CrateId;
     use crate::vendor::cross::graph::{VendorCrateBuild, VendorDepEdge};
-    use crate::vendor::cross::metadata::CrateId;
     use quon_model::{
         DepDef, DepSource, ExternalDepDef, GroupDef, ProjectDef, ResolvedCrateRef, ResolvedProfile,
     };

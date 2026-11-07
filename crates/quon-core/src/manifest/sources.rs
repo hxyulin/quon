@@ -359,19 +359,6 @@ fn run_cargo(workspace_root: &Path, args: &[&str]) -> Result<Output> {
     Ok(out)
 }
 
-#[derive(Deserialize)]
-struct Metadata {
-    packages: Vec<MetadataPackage>,
-}
-
-#[derive(Deserialize)]
-struct MetadataPackage {
-    name: String,
-    version: String,
-    source: Option<String>,
-    manifest_path: PathBuf,
-}
-
 /// Source directories from `cargo metadata`: registry packages by name
 /// and version, git checkouts by name, version and source.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -384,26 +371,27 @@ pub(crate) struct SourceDirs {
 /// metadata --format-version 1` output. Path packages are skipped.
 pub(crate) fn parse_metadata_sources(json: &[u8]) -> Result<SourceDirs> {
     let err = |m: String| Error::Config(format!("cannot read `cargo metadata` output: {m}"));
-    let meta: Metadata = serde_json::from_slice(json).map_err(|e| err(e.to_string()))?;
+    let meta: cargo_metadata::Metadata =
+        serde_json::from_slice(json).map_err(|e| err(e.to_string()))?;
     let mut found = SourceDirs::default();
     for p in meta.packages {
         let Some(source) = p.source else { continue };
+        let source = source.to_string();
         let registry = source.starts_with("registry+") || source.starts_with("sparse+");
         let git = source.starts_with("git+");
         if !registry && !git {
             continue;
         }
-        let version = Version::parse(&p.version)
-            .map_err(|e| err(format!("package `{}`: bad version: {e}", p.name)))?;
+        let version = p.version;
         let dir = p
             .manifest_path
             .parent()
-            .map(Path::to_path_buf)
+            .map(|p| p.to_path_buf().into_std_path_buf())
             .unwrap_or_default();
         if git {
-            found.git.insert((p.name, version, source), dir);
+            found.git.insert((p.name.to_string(), version, source), dir);
         } else {
-            found.registry.insert((p.name, version), dir);
+            found.registry.insert((p.name.to_string(), version), dir);
         }
     }
     Ok(found)
@@ -497,6 +485,10 @@ fn write_source_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_metadata_sources(json: &[u8]) -> Result<SourceDirs> {
+        super::parse_metadata_sources(&crate::cargo::testing::metadata(json))
+    }
 
     const LOCK: &str = "version = 4\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n\
                         dependencies = [\"reg\"]\n[[package]]\nname = \"reg\"\n\

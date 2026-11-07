@@ -50,7 +50,6 @@
 use crate::cache::CacheLock;
 use crate::compile::RustcInfo;
 use crate::error::{Error, Result};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/config_sources.rs"));
@@ -215,12 +214,7 @@ fn read_cached_manifest(path: &Path) -> Option<RlibPaths> {
 fn write_cached_manifest(path: &Path, paths: &RlibPaths) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(paths)
         .map_err(|e| Error::Config(format!("serialize rlib manifest: {e}")))?;
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    write_file(&tmp, &bytes)?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })
+    crate::files::write_atomic(path, &bytes, crate::files::Durability::Cache)
 }
 
 /// `cargo build` for quon-config in the entry `dir` (sources in
@@ -331,74 +325,18 @@ fn run_cargo_build(dir: &Path, rustc: &Path, locked: bool) -> Result<RlibPaths> 
 ///   put on a search path. On stable this yields the single `deps/`
 ///   directory; on nightly one directory per unit.
 fn parse_cargo_output(stdout: &[u8]) -> Result<RlibPaths> {
-    let mut quon_config: Option<(PathBuf, Option<PathBuf>)> = None;
-    let mut quon_config_src: Option<PathBuf> = None;
-    let mut dep_dirs: BTreeSet<PathBuf> = BTreeSet::new();
-    let stdout_str = std::str::from_utf8(stdout)
-        .map_err(|e| Error::Config(format!("cargo stdout was not utf-8: {e}")))?;
-
-    for line in stdout_str.lines() {
-        // Each line is a self-contained JSON object. Skip lines that
-        // don't parse — cargo occasionally interleaves a non-JSON line
-        // (e.g. a build-script println) and we don't want a single
-        // stray line to abort the whole search.
-        let v: serde_json::Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if v["reason"].as_str() != Some("compiler-artifact") {
-            continue;
-        }
-        let name = v["target"]["name"].as_str().unwrap_or("");
-        // Must be a library artifact, not a build-script or test binary.
-        let kinds = v["target"]["kind"].as_array().cloned().unwrap_or_default();
-        let is_lib = kinds
-            .iter()
-            .any(|k| matches!(k.as_str(), Some("lib") | Some("rlib")));
-        let is_proc_macro = kinds.iter().any(|k| k.as_str() == Some("proc-macro"));
-        if !is_lib && !is_proc_macro {
-            continue;
-        }
-        let filenames: Vec<PathBuf> = v["filenames"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|f| f.as_str())
-                    .map(PathBuf::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let has_ext = |p: &Path, exts: &[&str]| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
-        };
-
-        for f in &filenames {
-            let search_ext: &[&str] = if is_proc_macro {
-                &["dylib", "so", "dll"]
-            } else {
-                &["rmeta"]
-            };
-            if has_ext(f, search_ext)
-                && let Some(parent) = f.parent()
-            {
-                dep_dirs.insert(parent.to_path_buf());
-            }
-        }
-
-        // Cargo emits both `quon-config` (the package name) and
-        // `quon_config` (the crate name) interchangeably across versions.
-        if is_lib && (name == "quon-config" || name == "quon_config") {
-            quon_config_src = v["target"]["src_path"].as_str().map(PathBuf::from);
-            let rmeta = filenames.iter().find(|f| has_ext(f, &["rmeta"]));
-            if let Some(m) = rmeta {
-                quon_config = Some((m.with_extension("rlib"), Some(m.clone())));
-            } else if let Some(r) = filenames.iter().find(|f| has_ext(f, &["rlib"])) {
-                quon_config = Some((r.clone(), None));
-            }
-        }
-    }
+    let libraries: Vec<_> = crate::cargo::libraries(stdout).collect();
+    let dep_dirs = crate::cargo::search_dirs(&libraries);
+    let quon_config = libraries.into_iter().rev().find(|a| {
+        matches!(
+            a.artifact.target.name.as_str(),
+            "quon-config" | "quon_config"
+        ) && !a.artifact.target.is_proc_macro()
+    });
+    let quon_config_src = quon_config
+        .as_ref()
+        .map(|a| a.artifact.target.src_path.clone().into_std_path_buf());
+    let quon_config = quon_config.map(|a| (a.linkable, a.metadata));
 
     let (quon_config_rlib, quon_config_rmeta) = quon_config.ok_or_else(|| {
         Error::Config(
@@ -419,6 +357,11 @@ fn parse_cargo_output(stdout: &[u8]) -> Result<RlibPaths> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_cargo_output(stdout: &[u8]) -> Result<RlibPaths> {
+        let stdout = std::str::from_utf8(stdout).unwrap();
+        super::parse_cargo_output(crate::cargo::testing::messages(stdout).as_bytes())
+    }
 
     #[test]
     fn parse_cargo_output_stable_deps_layout() {

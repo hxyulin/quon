@@ -52,7 +52,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -545,22 +544,7 @@ fn create_dir(dir: &Path) -> Result<()> {
 /// record. No fsync: after a crash a record is either the old one, the
 /// new one, or unparsable, and an unparsable record is stale.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    static NONCE: AtomicU64 = AtomicU64::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = PathBuf::from(tmp);
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io_err(&tmp, e));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        io_err(path, e)
-    })
+    crate::files::write_atomic(path, bytes, crate::files::Durability::Cache)
 }
 
 fn io_err(path: &Path, source: std::io::Error) -> Error {

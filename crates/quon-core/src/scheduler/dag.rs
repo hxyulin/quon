@@ -2101,8 +2101,8 @@ mod tests {
     //      → no edge, no panic (V1 host externals + empty-context case).
 
     use crate::vendor::cross::context::VendorBuildContext;
+    use crate::vendor::cross::graph::{CrateId, CrateKind};
     use crate::vendor::cross::graph::{VendorCrateBuild, VendorDepEdge};
-    use crate::vendor::cross::metadata::{CrateId, CrateKind};
     use quon_model::{DepSource, ExternalDepDef};
     use std::path::PathBuf;
 

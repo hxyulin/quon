@@ -10,11 +10,13 @@
 pub mod analyzer;
 pub mod build_script;
 pub mod cache;
+mod cargo;
 pub mod compile;
 pub mod config;
 pub mod copies;
 pub mod download;
 pub mod error;
+mod files;
 pub mod fmt;
 pub mod generated;
 pub mod home;

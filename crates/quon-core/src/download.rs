@@ -31,7 +31,6 @@ use quon_model::DownloadDef;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Cache path of `def`'s verified file.
 pub fn download_path(layout: &BuildLayout, def: &DownloadDef) -> PathBuf {
@@ -59,22 +58,16 @@ pub fn ensure_download(layout: &BuildLayout, def: &DownloadDef) -> Result<(PathB
         path: dir.to_path_buf(),
         source: e,
     })?;
-    let part = temp_path(&path);
-    let fetched = fetch(&def.url, &part).and_then(|()| {
-        sha256_file(&part).map_err(|e| Error::Io {
-            path: part.clone(),
-            source: e,
-        })
-    });
-    let actual = match fetched {
-        Ok(actual) => actual,
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(download_error(def, e.to_string()));
-        }
-    };
+    let part = tempfile::NamedTempFile::new_in(dir).map_err(|source| Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    fetch(&def.url, part.path()).map_err(|e| download_error(def, e.to_string()))?;
+    let actual = sha256_file(part.path()).map_err(|source| Error::Io {
+        path: part.path().to_path_buf(),
+        source,
+    })?;
     if actual != expected {
-        let _ = std::fs::remove_file(&part);
         let message = if expected.is_empty() {
             format!(
                 "no SHA-256 is pinned. The file at {} has SHA-256 {actual}; \
@@ -89,9 +82,9 @@ pub fn ensure_download(layout: &BuildLayout, def: &DownloadDef) -> Result<(PathB
         };
         return Err(download_error(def, message));
     }
-    std::fs::rename(&part, &path).map_err(|e| Error::Io {
+    part.persist(&path).map_err(|e| Error::Io {
         path: path.clone(),
-        source: e,
+        source: e.error,
     })?;
     Ok((path, true))
 }
@@ -101,16 +94,6 @@ fn download_error(def: &DownloadDef, message: String) -> Error {
         name: def.name.clone(),
         message,
     }
-}
-
-/// A temporary name in the cache directory, unique per process and
-/// call, so concurrent fetches never write the same file.
-fn temp_path(path: &Path) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.{n}.part", std::process::id()));
-    path.with_file_name(name)
 }
 
 /// Fetch `url` into `dest` with curl. `--proto =https,file` refuses

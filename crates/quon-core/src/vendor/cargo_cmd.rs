@@ -223,20 +223,17 @@ pub fn run_cargo_build_vendor(
 ///
 /// - Only messages whose `reason == "compiler-artifact"` are
 ///   considered.
-/// - Only artifacts whose `target.kind` contains `"lib"` or
+/// - Only artifacts whose `target.kind` contains `"lib"`, `"rlib"` or
 ///   `"proc-macro"` are kept (skips bins / build scripts / tests).
 /// - The scratch workspace's stub package
 ///   (`quon-vendor-workspace`) is dropped — it has no consumer.
-/// - For `lib` artifacts the `.rlib` file is selected from
-///   `filenames`. For `proc-macro` artifacts the `.dylib`/`.so`/
-///   `.dll` file is selected. Other entries (`.rmeta`, `.d`,
-///   intermediate object files) are ignored.
+/// - Libraries use the rlib beside their reported metadata, falling back
+///   to a reported rlib when metadata is absent. Proc macros use the dylib.
 /// - When a target appears more than once (cargo can re-emit on
 ///   incremental rebuilds), the last entry wins. Cargo guarantees
 ///   the final artifact matches what's on disk.
-/// - `search_dirs` gets the parent of every selected artifact and
-///   every `.rmeta`, so a crate whose name collides (two versions of
-///   one crate) still has its directory on the search path. Cargo
+/// - `search_dirs` gets every library unit's directory, so a crate
+///   whose name collides still has its directory on the search path. Cargo
 ///   emits `compiler-artifact` for fresh units too, so a no-op
 ///   rebuild still reports the full set.
 ///
@@ -247,64 +244,21 @@ pub fn run_cargo_build_vendor(
 /// are positive (we only keep things we recognise), so unknown
 /// reasons are inherently safe.
 pub fn parse_cargo_build_artifacts(stdout: &str) -> CargoBuildArtifacts {
-    let mut out = CargoBuildArtifacts::default();
-    for line in stdout.lines() {
-        let line = line.trim();
-        if line.is_empty() || !line.starts_with('{') {
-            continue;
-        }
-        let Ok(value): std::result::Result<serde_json::Value, _> = serde_json::from_str(line)
-        else {
-            continue;
-        };
-        if value.get("reason").and_then(|v| v.as_str()) != Some("compiler-artifact") {
-            continue;
-        }
-        let Some(target) = value.get("target") else {
-            continue;
-        };
-        let Some(name) = target.get("name").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if name == "quon-vendor-workspace" || name == "quon_vendor_workspace" {
-            continue;
-        }
-        let Some(kinds) = target.get("kind").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        let kind_strs: Vec<&str> = kinds.iter().filter_map(|k| k.as_str()).collect();
-        let is_lib = kind_strs.contains(&"lib");
-        let is_proc_macro = kind_strs.contains(&"proc-macro");
-        if !is_lib && !is_proc_macro {
-            continue;
-        }
-        let Some(filenames) = value.get("filenames").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        for f in filenames.iter().filter_map(|f| f.as_str()) {
-            if f.to_ascii_lowercase().ends_with(".rmeta")
-                && let Some(parent) = Path::new(f).parent()
-            {
-                out.search_dirs.insert(parent.to_path_buf());
-            }
-        }
-        let pick: Option<PathBuf> = filenames.iter().filter_map(|f| f.as_str()).find_map(|p| {
-            // Proc-macros are dylibs that the compiler dlopens, so the
-            // platform-specific extension matters; libs are always
-            // `.rlib`. Use case-insensitive matching for the dynamic
-            // extensions because Windows is.
-            let lower = p.to_ascii_lowercase();
-            let proc_macro_ext = is_proc_macro
-                && (lower.ends_with(".dylib") || lower.ends_with(".so") || lower.ends_with(".dll"));
-            let lib_ext = is_lib && lower.ends_with(".rlib");
-            (proc_macro_ext || lib_ext).then(|| PathBuf::from(p))
-        });
-        if let Some(path) = pick {
-            if let Some(parent) = path.parent() {
-                out.search_dirs.insert(parent.to_path_buf());
-            }
-            out.artifacts.insert(name.to_string(), path);
-        }
+    let libraries: Vec<_> = crate::cargo::libraries(stdout.as_bytes())
+        .filter(|a| {
+            !matches!(
+                a.artifact.target.name.as_str(),
+                "quon-vendor-workspace" | "quon_vendor_workspace"
+            )
+        })
+        .collect();
+    let mut out = CargoBuildArtifacts {
+        search_dirs: crate::cargo::search_dirs(&libraries),
+        ..CargoBuildArtifacts::default()
+    };
+    for library in libraries {
+        out.artifacts
+            .insert(library.artifact.target.name, library.linkable);
     }
     out
 }
@@ -333,7 +287,7 @@ pub fn parse_cargo_build_artifacts(stdout: &str) -> CargoBuildArtifacts {
 /// writing a `.cargo/config.toml` next to the scratch.
 ///
 /// Returns the JSON string for downstream parsing by
-/// [`super::cross::metadata::parse_metadata`]. Splitting subprocess
+/// the shared package loader. Splitting subprocess
 /// invocation from JSON parsing keeps each side independently
 /// testable: the parser exercises canned JSON without spawning cargo,
 /// and this function is exercised against a real toolchain in the
@@ -414,6 +368,10 @@ fn toml_string_literal(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_cargo_build_artifacts(stdout: &str) -> CargoBuildArtifacts {
+        super::parse_cargo_build_artifacts(&crate::cargo::testing::messages(stdout))
+    }
 
     #[test]
     fn resolve_cargo_honors_env_var() {

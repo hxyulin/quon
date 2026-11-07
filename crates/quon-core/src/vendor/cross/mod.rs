@@ -7,27 +7,12 @@
 //! `cargo vendor` for dependency fetch and `cargo metadata` for graph
 //! resolution, but diverge at compile time.
 //!
-//! # Module layout
-//!
-//! - [`metadata`] — invoke `cargo metadata` against a per-target
-//!   scratch workspace and parse the JSON into a target-agnostic
-//!   [`metadata::ResolvedGraph`].
-//! - [`graph`] — lower a `ResolvedGraph` into scheduler-node
-//!   descriptors ([`graph::VendorCrateBuild`]), placing each crate on
-//!   the host, the target, or both by reachability from proc macros
-//!   and build scripts.
-//! - [`context`] — the side-table the scheduler reads to dispatch
-//!   vendor builds. Lives outside [`quon_model::BuildModel`] because
-//!   vendor builds are synthesised at `vendor_sync` time, not declared
-//!   by the user; keying it externally keeps the model faithful to the
-//!   user's `quon.rs`.
-//!
-//! [`crate::unit::lower`] turns each `VendorCrateBuild` into a build
-//! unit, which the scheduler compiles like any declared crate.
+//! Cargo provides locked source locations. The generated workspace then
+//! uses the same package loader and host/target feature resolver as a user's
+//! Cargo workspace. Only the final adapter to vendor job descriptors differs.
 
 pub mod context;
 pub mod graph;
-pub mod metadata;
 
 use crate::compile::RustcInfo;
 use crate::compile::layout::BuildLayout;
@@ -124,9 +109,9 @@ pub fn populate_cross_vendor_workspaces(
 ///    happened during `quon vendor`; if cargo would need the network
 ///    now, the user's vendor state is broken and we want a hard error
 ///    rather than a silent fetch.
-/// 2. Parse the JSON into a [`metadata::ResolvedGraph`].
-/// 3. Lower into [`graph::VendorCrateBuild`]s via
-///    [`graph::build_vendor_nodes`] (host placement by reachability).
+/// 2. Load its manifests and resolve its feature domains with the shared
+///    workspace loader and resolver. Cargo metadata supplies source locations.
+/// 3. Adapt the resolved units through [`graph::build_vendor_nodes`].
 /// 4. Register every build with the returned context. A host unit
 ///    that an earlier target registered identically is reused.
 ///
@@ -189,14 +174,50 @@ pub fn build_cross_vendor_context(
             &ProbeTarget::Host,
             Some(&layout.target_cfg_cache()),
         )?;
-        let graph =
-            metadata::parse_metadata(&json, *target_handle, &platform, &host).map_err(|e| {
-                Error::Diagnostics(vec![Diagnostic::error(format!(
-                    "failed to parse cargo metadata for target '{}': {e}",
-                    target.name,
-                ))])
+        let sources = crate::manifest::sources::parse_metadata_sources(json.as_bytes())?;
+        let sources =
+            crate::manifest::sources::RegistrySources::new(sources.registry, "run `quon vendor`")
+                .with_git(sources.git);
+        let set = crate::manifest::workspace::load_workspace(&scratch, &sources)?;
+        let root = set
+            .member(manifest_gen::WORKSPACE_PACKAGE_NAME)
+            .ok_or_else(|| {
+                Error::Compile(format!(
+                    "vendor workspace {} has no generated root",
+                    scratch.display()
+                ))
             })?;
-        for build in graph::build_vendor_nodes(&graph) {
+        // Explicit dependencies are library inputs. Reject bin-only roots
+        // instead of letting the shared resolver silently omit their edges.
+        for dep in &set.packages[root].deps {
+            if let crate::manifest::workspace::DepTarget::Resolved(index) = dep.target
+                && set.packages[index].lib.is_none()
+            {
+                return Err(Error::Compile(format!(
+                    "vendored dependency {} declares no library target",
+                    set.packages[index].id
+                )));
+            }
+        }
+        let domain = crate::manifest::resolve::Domain::Target(target.name.clone());
+        let platforms = BTreeMap::from([
+            (domain.clone(), platform),
+            (crate::manifest::resolve::Domain::Host, host),
+        ]);
+        let roots = [crate::manifest::resolve::Root {
+            package: root,
+            domain,
+            features: Vec::new(),
+            default_features: true,
+        }];
+        let graph = crate::manifest::resolve::resolve(
+            &set,
+            &roots,
+            &[],
+            &platforms,
+            &rustc_info.host_triple,
+        )?;
+        for build in graph::build_vendor_nodes(&graph, *target_handle)? {
             add_unit(&mut ctx, build).map_err(|e| {
                 Error::Diagnostics(vec![Diagnostic::error(format!(
                     "duplicate vendor build registration for target '{}': {e}",
@@ -216,8 +237,8 @@ pub fn build_cross_vendor_context(
 /// units match exactly (version, features, deps), building it once is
 /// correct. When they differ, the `DuplicateKey` error stays: picking
 /// one would silently build a proc macro with the other target's
-/// features. A single host closure per project replaces this once quon
-/// resolves manifests itself.
+/// features. Cross targets still resolve independently; merging their host
+/// closures needs a separate feature-unification policy.
 fn add_unit(
     ctx: &mut context::VendorBuildContext,
     build: graph::VendorCrateBuild,
@@ -442,13 +463,13 @@ mod tests {
 
     fn host_unit(features: &[&str]) -> graph::VendorCrateBuild {
         graph::VendorCrateBuild {
-            crate_id: metadata::CrateId {
+            crate_id: graph::CrateId {
                 name: "derive".into(),
                 version: "1.0.0".into(),
             },
             cargo_target_name: "derive".into(),
             target: TargetSpec::Host,
-            kind: metadata::CrateKind::ProcMacro,
+            kind: graph::CrateKind::ProcMacro,
             manifest_dir: "/vendor/derive-1.0.0".into(),
             lib_path: "/vendor/derive-1.0.0/src/lib.rs".into(),
             edition: "2021".into(),
