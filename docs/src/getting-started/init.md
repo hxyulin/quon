@@ -7,7 +7,7 @@ workspace of one, as Cargo does.
 
 ```sh
 quon init                                  # build config only
-quon init --bootloader limine --limine 11.4.1
+quon init --target x86_64-unknown-none --bootloader limine --limine 11.4.1
 quon init --dry-run                        # print instead of writing
 ```
 
@@ -17,12 +17,16 @@ prompts. It refuses to replace an existing `quon.rs` unless you pass
 
 ## Host projects
 
-When no target is named anywhere (no `--target`, no `build.target`, no
-`targets` in `rust-toolchain.toml`) and nothing looks like a kernel,
-`quon init` writes a host build. A member with a bin target looks
-like a kernel when a `*.ld` file sits next to its `Cargo.toml` or its
-bin source has `#![no_main]` or `#![no_std]`. `--kernel` and
-`--bootloader` also ask for the kernel layout.
+Without `--target` or a single `build.target` in `.cargo/config.toml`,
+`quon init` declares identifiable host packages for the host. Targets listed
+in `rust-toolchain.toml` are installed components. They appear as hints and
+do not select the build target.
+
+A bin with a `*.ld` file or `memory.x` next to its manifest, or a bin source
+containing `#![no_main]` or `#![no_std]`, needs an explicit target choice.
+Its declaration stays commented out with a TODO until you assign one.
+`--kernel` also leaves the named package pending when no target is selected.
+The other host packages can build and run before those TODOs are filled in.
 
 The host build declares every non-proc-macro member as a `Package`
 for the host, and lists the same members in `q.host_tests()`:
@@ -36,11 +40,9 @@ quon test               # unit tests, tests/ and doctests
 `q.run` names the only bin target. With several, it is a
 `// TODO:`.
 
-The project has the two profiles every Quon project has, as Cargo
-does: `dev`, the default, and `release`, which inherits from `dev` at
-opt-level 3 without debug info. `quon build -r` builds with `release`.
-rustc turns debug assertions and overflow checks off above opt-level
-0, so `release` matches Cargo's release profile there too.
+The generated configuration uses Quon's `dev` and `release` profiles.
+Workspace Cargo profile settings supply their baseline; `quon build -r`
+selects `release`.
 
 ## What it reads for a kernel
 
@@ -48,32 +50,41 @@ rustc turns debug assertions and overflow checks off above opt-level
 |---|---|
 | Project name | The workspace directory's name |
 | Project version | `workspace.package.version`, else the root package's `version`, else `0.1.0` |
-| Target | `--target`, else `build.target` in `.cargo/config.toml`, else `targets` in `rust-toolchain.toml` |
-| Kernel package | `--kernel`, else the only workspace member with a bin target (`[[bin]]` or `src/main.rs`) |
-| `q.run` | The kernel package's bin target |
+| Target | `--target`, else a single `build.target` in `.cargo/config.toml` |
+| Kernel package | `--kernel`, else the only member with a bare-metal bin, else the only member with any bin |
+| `q.run` | The selected package's only bin, its `default-run`, or the bin named after the package; otherwise a TODO |
 | Linker script | A `-Clink-arg=-T<path>` rustflag in `.cargo/config.toml`, else the only `*.ld` file next to the kernel's `Cargo.toml` |
 | Kernel path on the ESP | The `path: boot():/...` line in `limine.conf` (or `KERNEL_PATH=` in `limine.cfg`), else `boot/kernel` |
 
-Every other non-proc-macro member is declared as a `Package` too, so
-`quon build` and `quon clippy` cover the whole workspace. Lints,
-editions and target-specific dependencies stay in the Cargo manifests,
-where Quon reads them on every build.
+Cargo metadata discovers workspace members and their targets without
+resolving or downloading dependencies. Proc-macro members stay implicit
+and build as dependencies where needed.
 
-When the target list names several targets, Quon builds for one of them.
-With `--target`, that is the first one given. Otherwise `quon init`
-picks the first non-UEFI target, or the first `*-uefi` target with
-`--bootloader uefi`. The others appear in a comment.
+With a selected target, the generated configuration builds the selected
+packages and libraries for it. When a firmware package is identifiable,
+other ordinary bin packages get explicit host targets and host tests.
+Review package assignments in mixed workspaces.
+
+Repeated `--target` flags select the first target and leave the others as
+hints for per-package assignments. A Cargo `build.target` array leaves the
+target choice as a TODO; `init` does not choose a member of that array.
+
+`--bootloader limine` or `--bootloader uefi` requests the boot and QEMU
+setup. A target must also be selected. Without one, the generated file
+leaves instructions to rerun `init` with `--target`. Other builds leave
+the runner unspecified, so firmware can use a command runner such as
+probe-rs.
 
 ## What it leaves to you
 
-What the files do not say becomes a `// TODO:` comment with the line to
-fill in. The file builds before you edit it:
+What the files do not say becomes a `// TODO:` comment. Packages with
+unassigned targets remain commented out; declared host packages can build:
 
 - packages that build only for another target (move them out of
   `LIBRARIES`);
 - the linker script, when there is none or several;
-- rustflags from `.cargo/config.toml`, which Quon does not read;
-- the kernel, when no member or several members have a bin target;
+- compiler flags that a direct build needs to declare explicitly;
+- the runnable package or bin, when several candidates remain;
 - the QEMU `isa-debug-exit` device and `success_exit_code`;
 - the Limine release, when `--limine` is not given, and `limine.conf`,
   when the project root has none.
@@ -87,7 +98,7 @@ with a `PT_DYNAMIC` segment.
 
 | Flag | Description |
 |---|---|
-| `--target <TRIPLE>` | Target triple or `.json` spec. Repeat it for more targets; the first builds the workspace. |
+| `--target <TRIPLE>` | Target triple or `.json` spec. Repeat it for more targets; the first is the default for assigned cross packages. |
 | `--kernel <PACKAGE>` | The workspace member that holds the kernel. |
 | `--bootloader limine\|uefi\|none` | `limine`: Limine boots the kernel from an ESP over UEFI. `uefi`: the kernel is a UEFI application at `EFI/BOOT/BOOTX64.EFI`. `none` (default): build config only, with the QEMU section commented out. |
 | `--limine <VERSION>` | Pin this Limine release. Implies `--bootloader limine`. |

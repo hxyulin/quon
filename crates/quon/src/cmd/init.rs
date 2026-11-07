@@ -3,13 +3,13 @@
 //! [`infer`] reads the workspace manifests, `.cargo/config.toml`,
 //! `rust-toolchain.toml` and `limine.conf` into a [`Plan`], and
 //! [`render`] turns the plan into the file. What the files do not say
-//! becomes a `// TODO:` comment holding the line to fill in, so the
-//! generated file builds before anyone edits it.
+//! becomes a `// TODO:` comment. Packages with unknown compilation targets
+//! stay commented out while identifiable host packages can build.
 
 use crate::cli::{Bootloader, InitArgs};
 use anyhow::{Context, Result, bail};
-use quon_core::manifest::sources::RegistrySources;
-use quon_core::manifest::workspace::{PackageSet, load_workspace};
+use cargo_metadata::{MetadataCommand, Package};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -99,10 +99,6 @@ impl Target {
         self.name.split('-').next().unwrap_or(&self.name)
     }
 
-    fn is_uefi(&self) -> bool {
-        self.name.ends_with("-uefi")
-    }
-
     /// The `quon.rs` call that declares the target.
     fn declare(&self) -> String {
         match &self.spec {
@@ -144,6 +140,7 @@ pub struct Kernel {
 pub enum NoKernel {
     NoBins,
     SeveralBins(Vec<String>),
+    SeveralTargets { package: String, bins: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,12 +162,19 @@ pub struct Boot {
 pub struct Plan {
     pub name: String,
     pub version: String,
-    /// The target every package builds for, or `None` to build for
-    /// the host.
+    /// Default target of assigned packages. `None` keeps host packages on
+    /// the host and leaves `unassigned` packages commented out.
     pub target: Option<Target>,
     /// Where `target` came from, for the comment over it.
     pub target_source: &'static str,
-    /// Other targets the toolchain files or flags name.
+    /// Installed target components, which do not select a build target.
+    pub installed_targets: Vec<Target>,
+    /// Packages left undeclared until their compilation target is chosen.
+    pub unassigned: Vec<String>,
+    /// Host binaries alongside a selected firmware or kernel package.
+    pub host_packages: Vec<String>,
+    pub requested_bootloader: Bootloader,
+    /// Unselected explicit targets, including an ambiguous Cargo target array.
     pub other_targets: Vec<Target>,
     pub kernel: Result<Kernel, NoKernel>,
     /// Workspace members other than proc macros and, for a cross
@@ -189,11 +193,29 @@ pub fn infer(root: &Path, opts: &Options) -> Result<Plan> {
             root.display()
         );
     }
-    // Registry sources are not needed to list members and their
-    // targets, and looking them up would run `cargo fetch`. Edges to
-    // registry packages stay unresolved.
-    let set = load_workspace(root, &RegistrySources::default())
-        .with_context(|| format!("failed to read the Cargo workspace at {}", root.display()))?;
+    let root = std::fs::canonicalize(root)
+        .with_context(|| format!("failed to locate workspace {}", root.display()))?;
+    let metadata = MetadataCommand::new()
+        .manifest_path(root.join("Cargo.toml"))
+        .current_dir(&root)
+        .no_deps()
+        .other_options(vec!["--offline".into()])
+        .exec()
+        .with_context(|| format!("failed to read Cargo metadata at {}", root.display()))?;
+    if metadata.workspace_root.as_std_path() != root {
+        bail!(
+            "run quon init at the workspace root {}, not member directory {}",
+            metadata.workspace_root,
+            root.display()
+        );
+    }
+    let root = metadata.workspace_root.as_std_path();
+    let mut members: Vec<_> = metadata
+        .packages
+        .iter()
+        .filter(|p| metadata.workspace_members.contains(&p.id))
+        .collect();
+    members.sort_by(|a, b| a.name.cmp(&b.name));
     let cargo_config = read_toml(&[root.join(".cargo/config.toml"), root.join(".cargo/config")])?;
     let toolchain = read_toml(&[
         root.join("rust-toolchain.toml"),
@@ -210,55 +232,115 @@ pub fn infer(root: &Path, opts: &Options) -> Result<Plan> {
 
     let (candidates, target_source) = if !opts.targets.is_empty() {
         (opts.targets.clone(), "--target")
-    } else if let Some(t) = config_build_targets(cargo_config.as_ref()) {
-        (t, ".cargo/config.toml")
-    } else if let Some(t) = toolchain_targets(toolchain.as_ref()) {
-        (t, "rust-toolchain.toml")
     } else {
-        (Vec::new(), "")
+        (
+            config_build_targets(cargo_config.as_ref()).unwrap_or_default(),
+            ".cargo/config.toml",
+        )
     };
-    let mut targets: Vec<Target> = Vec::new();
-    for c in &candidates {
-        let t = Target::parse(c);
-        if !targets.contains(&t) {
-            targets.push(t);
-        }
-    }
-    // With no target named anywhere and nothing that asks for a kernel,
-    // the workspace is an ordinary Rust project: build it for the host.
-    let host = candidates.is_empty()
-        && bootloader == Bootloader::None
-        && opts.kernel.is_none()
-        && !looks_bare_metal(&set);
-    let primary = pick_primary(&targets, bootloader, !opts.targets.is_empty());
-    let (target, other_targets) = match primary {
-        Some(i) => {
-            let t = targets.remove(i);
-            (Some(t), targets)
-        }
-        None if host => (None, Vec::new()),
-        None => (Some(Target::parse("x86_64-unknown-none")), Vec::new()),
+    let targets: Vec<_> =
+        candidates
+            .iter()
+            .map(|c| Target::parse(c))
+            .fold(Vec::new(), |mut targets, t| {
+                if !targets.contains(&t) {
+                    targets.push(t);
+                }
+                targets
+            });
+    // A Cargo target array describes multiple builds. Only an explicit CLI
+    // list gives init permission to select its first entry.
+    let (target, other_targets) = if targets.len() == 1 || !opts.targets.is_empty() {
+        (
+            targets.first().cloned(),
+            targets.into_iter().skip(1).collect(),
+        )
+    } else {
+        (None, targets)
     };
-
+    let target_source = if candidates.is_empty() {
+        ""
+    } else {
+        target_source
+    };
+    let installed_targets = toolchain_targets(toolchain.as_ref())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| Target::parse(&t))
+        .collect();
     let mut rustflags = match &target {
         Some(t) => config_rustflags(cargo_config.as_ref(), &t.name),
         None => Vec::new(),
     };
     let flag_script = take_linker_script_flag(&mut rustflags);
 
-    let kernel = pick_kernel(&set, opts.kernel.as_deref(), flag_script)?;
-    let libraries = set
-        .members
+    let firmware: BTreeSet<_> = members
         .iter()
-        .map(|&i| &set.packages[i])
-        .filter(|p| !p.is_proc_macro())
-        .filter(|p| host || kernel.as_ref().map_or(true, |k| p.name() != k.package))
-        .map(|p| p.name().to_string())
+        .filter(|p| looks_bare_metal(p))
+        .map(|p| p.name.to_string())
+        .collect();
+    let kernel = pick_kernel(&members, root, opts.kernel.as_deref(), flag_script)?;
+    let unassigned: Vec<_> = if target.is_none() {
+        members
+            .iter()
+            .filter(|p| !p.targets.iter().any(|t| t.is_proc_macro()))
+            .filter(|p| {
+                !other_targets.is_empty()
+                    || firmware.contains(p.name.as_str())
+                    || opts.kernel.as_deref() == Some(p.name.as_str())
+                    || (bootloader != Bootloader::None
+                        && kernel.as_ref().is_ok_and(|k| k.package == p.name.as_str()))
+            })
+            .map(|p| p.name.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let host_packages: Vec<_> =
+        if target.is_some() && (!firmware.is_empty() || opts.kernel.is_some()) {
+            members
+                .iter()
+                .filter(|p| p.targets.iter().any(|t| t.is_bin()))
+                .filter(|p| {
+                    !firmware.contains(p.name.as_str())
+                        && kernel
+                            .as_ref()
+                            .map_or(true, |k| k.package != p.name.as_str())
+                })
+                .map(|p| p.name.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let kernel = if target.is_none() {
+        let host: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|p| !unassigned.contains(&p.name.to_string()))
+            .collect();
+        pick_kernel(&host, root, None, None)?
+    } else {
+        kernel
+    };
+    let libraries = members
+        .iter()
+        .filter(|p| !p.targets.iter().any(|t| t.is_proc_macro()))
+        .filter(|p| {
+            !unassigned.contains(&p.name.to_string())
+                && !host_packages.contains(&p.name.to_string())
+        })
+        .filter(|p| {
+            target.is_none()
+                || kernel
+                    .as_ref()
+                    .map_or(true, |k| p.name.as_str() != k.package)
+        })
+        .map(|p| p.name.to_string())
         .collect();
 
-    let boot = match bootloader {
-        Bootloader::None => None,
-        b => {
+    let boot = match (bootloader, target.as_ref()) {
+        (Bootloader::None, _) | (_, None) => None,
+        (b, Some(target)) => {
             if let Err(why) = &kernel {
                 bail!(
                     "--bootloader {} needs a kernel, but {}; pass --kernel <package>",
@@ -270,7 +352,6 @@ pub fn infer(root: &Path, opts: &Options) -> Result<Plan> {
                     describe_no_kernel(why)
                 );
             }
-            let target = target.as_ref().expect("a boot setup builds for a target");
             let Some(efi_file) = efi_boot_file(target.arch()) else {
                 bail!(
                     "no UEFI boot file name is known for the `{}` architecture of {}",
@@ -302,6 +383,10 @@ pub fn infer(root: &Path, opts: &Options) -> Result<Plan> {
         version: project_version(root)?,
         target,
         target_source,
+        installed_targets,
+        unassigned,
+        host_packages,
+        requested_bootloader: bootloader,
         other_targets,
         kernel,
         libraries,
@@ -313,40 +398,25 @@ pub fn infer(root: &Path, opts: &Options) -> Result<Plan> {
 /// Whether a member with a bin target looks like a kernel: a `*.ld`
 /// file next to its manifest, or a `#![no_main]` or `#![no_std]` bin.
 /// Without one, a workspace with no target is built for the host.
-fn looks_bare_metal(set: &PackageSet) -> bool {
-    set.members
-        .iter()
-        .map(|&i| &set.packages[i])
-        .filter(|p| !p.bins.is_empty())
-        .any(|p| {
-            let has_ld = std::fs::read_dir(p.manifest_dir()).is_ok_and(|dir| {
-                dir.flatten()
-                    .any(|e| e.path().extension().is_some_and(|x| x == "ld"))
-            });
-            has_ld
-                || p.bins.iter().any(|b| {
-                    let text = std::fs::read_to_string(&b.path).unwrap_or_default();
-                    text.contains("#![no_main]") || text.contains("#![no_std]")
-                })
+fn looks_bare_metal(pkg: &Package) -> bool {
+    let bins: Vec<_> = pkg.targets.iter().filter(|t| t.is_bin()).collect();
+    if bins.is_empty() {
+        return false;
+    }
+    let dir = pkg
+        .manifest_path
+        .parent()
+        .expect("Cargo manifest has a parent");
+    let has_script = std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|x| x == "ld") || e.file_name() == "memory.x")
+    });
+    has_script
+        || bins.iter().any(|bin| {
+            let text = std::fs::read_to_string(&bin.src_path).unwrap_or_default();
+            text.contains("#![no_main]") || text.contains("#![no_std]")
         })
-}
-
-/// Index of the target the packages build for. Explicit `--target` flags
-/// keep their order; inferred lists prefer a UEFI target for a UEFI
-/// kernel and a non-UEFI one otherwise, since `rust-toolchain.toml`
-/// often lists a bootloader's UEFI target next to the kernel's.
-fn pick_primary(targets: &[Target], bootloader: Bootloader, explicit: bool) -> Option<usize> {
-    if targets.is_empty() {
-        return None;
-    }
-    if explicit {
-        return Some(0);
-    }
-    let want_uefi = bootloader == Bootloader::Uefi;
-    targets
-        .iter()
-        .position(|t| t.is_uefi() == want_uefi)
-        .or(Some(0))
 }
 
 fn read_toml(paths: &[PathBuf]) -> Result<Option<toml::Table>> {
@@ -439,61 +509,89 @@ fn linker_script_of(flag: &str) -> Option<&str> {
 }
 
 fn pick_kernel(
-    set: &PackageSet,
+    members: &[&Package],
+    root: &Path,
     requested: Option<&str>,
     flag_script: Option<String>,
 ) -> Result<std::result::Result<Kernel, NoKernel>> {
-    let with_bins: Vec<_> = set
-        .members
+    let with_bins: Vec<_> = members
         .iter()
-        .map(|&i| &set.packages[i])
-        .filter(|p| !p.bins.is_empty())
+        .copied()
+        .filter(|p| p.targets.iter().any(|t| t.is_bin()))
         .collect();
+    let firmware: Vec<_> = with_bins
+        .iter()
+        .copied()
+        .filter(|p| looks_bare_metal(p))
+        .collect();
+    let candidates = if firmware.is_empty() {
+        &with_bins
+    } else {
+        &firmware
+    };
     let pkg = match requested {
         Some(name) => {
-            let Some(i) = set.member(name) else {
-                bail!(
-                    "--kernel {name}: no workspace member is named `{name}`; members: {}",
-                    names(set.members.iter().map(|&i| set.packages[i].name()))
-                );
-            };
-            let pkg = &set.packages[i];
-            if pkg.bins.is_empty() {
+            let pkg = members
+                .iter()
+                .find(|p| p.name.as_str() == name)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--kernel {name}: no workspace member is named `{name}`; members: {}",
+                        names(members.iter().map(|p| p.name.as_str()))
+                    )
+                })?;
+            if !pkg.targets.iter().any(|t| t.is_bin()) {
                 bail!(
                     "--kernel {name}: `{name}` has no bin target; packages with one: {}",
-                    names(with_bins.iter().map(|p| p.name()))
+                    names(with_bins.iter().map(|p| p.name.as_str()))
                 );
             }
-            pkg
+            *pkg
         }
-        None => match with_bins.as_slice() {
+        None => match candidates.as_slice() {
             [] => return Ok(Err(NoKernel::NoBins)),
-            [one] => one,
+            [one] => *one,
             several => {
                 return Ok(Err(NoKernel::SeveralBins(
-                    several.iter().map(|p| p.name().to_string()).collect(),
+                    several.iter().map(|p| p.name.to_string()).collect(),
                 )));
             }
         },
     };
-    let bin = match pkg.bins.as_slice() {
+    let bins: Vec<_> = pkg.targets.iter().filter(|t| t.is_bin()).collect();
+    let bin = match bins.as_slice() {
         [one] => one.name.clone(),
-        bins => match bins.iter().find(|b| b.name == pkg.name()) {
-            Some(b) => b.name.clone(),
-            None => bail!(
-                "package `{}` has several bin targets ({}) and none is named after it",
-                pkg.name(),
-                names(bins.iter().map(|b| b.name.as_str()))
-            ),
+        _ => match bins
+            .iter()
+            .find(|b| pkg.default_run.as_deref() == Some(b.name.as_str()))
+            .or_else(|| bins.iter().find(|b| b.name == pkg.name.as_str()))
+        {
+            Some(bin) => bin.name.clone(),
+            None => {
+                return Ok(Err(NoKernel::SeveralTargets {
+                    package: pkg.name.to_string(),
+                    bins: bins.iter().map(|b| b.name.clone()).collect(),
+                }));
+            }
         },
     };
-    let dir = relative(&set.root, pkg.manifest_dir());
+    let manifest_dir = pkg
+        .manifest_path
+        .parent()
+        .expect("Cargo manifest has a parent")
+        .as_std_path();
+    let dir = relative(root, manifest_dir);
+    let script = pkg
+        .targets
+        .iter()
+        .find(|t| t.is_custom_build())
+        .map(|t| t.src_path.as_std_path());
     let linker_script = match flag_script {
         Some(p) => LinkerScript::Path(p),
-        None => find_linker_script(pkg.manifest_dir(), pkg.build_script.as_deref(), &dir)?,
+        None => find_linker_script(manifest_dir, script, &dir)?,
     };
     Ok(Ok(Kernel {
-        package: pkg.name().to_string(),
+        package: pkg.name.to_string(),
         bin,
         dir,
         linker_script,
@@ -642,6 +740,10 @@ fn names<'a>(it: impl Iterator<Item = &'a str>) -> String {
 
 fn describe_no_kernel(why: &NoKernel) -> String {
     match why {
+        NoKernel::SeveralTargets { package, bins } => format!(
+            "package `{package}` has several bin targets ({})",
+            names(bins.iter().map(String::as_str))
+        ),
         NoKernel::NoBins => "no workspace member has a bin target".to_string(),
         NoKernel::SeveralBins(p) => format!(
             "several members have bin targets ({})",
@@ -664,9 +766,13 @@ fn ident(name: &str) -> String {
 
 /// Render the plan as a `quon.rs`.
 pub fn render(plan: &Plan) -> String {
-    let Some(t) = &plan.target else {
-        return render_host(plan);
-    };
+    if plan.boot.is_none() {
+        return render_build(plan);
+    }
+    let t = plan
+        .target
+        .as_ref()
+        .expect("a planned boot has a selected target");
     let mut o = String::new();
 
     let run_line = match plan.boot.as_ref().map(|b| b.bootloader) {
@@ -680,8 +786,8 @@ pub fn render(plan: &Plan) -> String {
         o,
         "// Quon build for {name}, written by `quon init`.\n\
          //\n\
-         //     quon build     build every crate\n\
-         //     quon build -r  build every crate with the release profile\n\
+         //     quon build     build declared packages\n\
+         //     quon build -r  build declared packages with the release profile\n\
          //     quon clippy    lint every crate\n\
          {run_line}\
          \n\
@@ -708,38 +814,10 @@ pub fn render(plan: &Plan) -> String {
     o.push_str("pub fn config(q: &mut Quon) -> Result<()> {\n");
     let _ = writeln!(o, "    q.project({:?}, {:?});", plan.name, plan.version);
     o.push_str("    q.cargo_workspace(\".\");\n");
-    if plan.target_source.is_empty() {
-        o.push_str(
-            "    // TODO: no target found in .cargo/config.toml or rust-toolchain.toml.\n\
-             \x20   // Replace the triple with the kernel's target, or a `.json` spec with\n\
-             \x20   // Target::spec(\"<name>\", \"<path>.json\").\n",
-        );
-    }
     let _ = writeln!(o, "    q.default_target(&{});\n", t.declare());
 
-    if !plan.other_targets.is_empty() {
-        let source = plan.target_source;
-        comment(
-            &mut o,
-            &format!(
-                "TODO: {source} also names {}. Quon builds each package for one target. \
-                 To build a package for another, declare the target and pass it to the \
-                 package:",
-                names(plan.other_targets.iter().map(|t| t.name.as_str()))
-            ),
-        );
-        for other in &plan.other_targets {
-            let _ = writeln!(o, "    // let {} = {};", other.var(), other.declare());
-        }
-        let _ = writeln!(
-            o,
-            "    // q.add(Package::new(\"<package>\").target(&{}));\n",
-            plan.other_targets[0].var()
-        );
-    }
-
     match &plan.kernel {
-        Ok(k) => render_kernel(&mut o, plan, t, k),
+        Ok(k) => render_program(&mut o, plan, t, k, "kernel"),
         Err(why) => {
             comment(
                 &mut o,
@@ -772,18 +850,11 @@ pub fn render(plan: &Plan) -> String {
         );
     }
 
-    let arch = t.arch();
-    match &plan.boot {
-        None => {
-            render_qemu_commented(&mut o, arch);
-            if plan.kernel.is_ok() {
-                o.push_str("    q.run(&kernel);\n");
-            }
-        }
-        Some(boot) => {
-            render_esp(&mut o, boot);
-            render_qemu(&mut o, arch);
-        }
+    render_target_hints(&mut o, plan);
+    render_host_packages(&mut o, plan);
+    if let Some(boot) = &plan.boot {
+        render_esp(&mut o, boot);
+        render_qemu(&mut o, t.arch());
     }
     o.push('\n');
 
@@ -793,14 +864,14 @@ pub fn render(plan: &Plan) -> String {
 
 /// The kernel package, as `let kernel`, with the comments on what the
 /// workspace files say about its linker script and rustflags.
-fn render_kernel(o: &mut String, plan: &Plan, t: &Target, k: &Kernel) {
+fn render_program(o: &mut String, plan: &Plan, t: &Target, k: &Kernel, binding: &str) {
     let static_reloc = plan.boot.as_ref().map(|b| b.bootloader) == Some(Bootloader::Limine)
         && t.name == "x86_64-unknown-none";
     if !plan.rustflags.is_empty() {
         let _ = writeln!(
             o,
             "    // TODO: .cargo/config.toml passes these rustflags, which Quon does not\n\
-             \x20   // read. Add the ones the kernel needs to the kernel package:"
+             \x20   // read. Add the ones the binary needs to the binary package:"
         );
         for f in &plan.rustflags {
             let _ = writeln!(o, "    //     .rustc_flag({f:?})");
@@ -809,12 +880,12 @@ fn render_kernel(o: &mut String, plan: &Plan, t: &Target, k: &Kernel) {
     match &k.linker_script {
         LinkerScript::Path(_) => {}
         LinkerScript::BuildScript => {
-            o.push_str("    // The kernel's build script passes the linker script.\n");
+            o.push_str("    // The binary's build script passes the linker script.\n");
         }
         LinkerScript::None => {
             let _ = writeln!(
                 o,
-                "    // TODO: if the kernel needs a linker script, add it to the kernel package:\n\
+                "    // TODO: if the binary needs a linker script, add it to the binary package:\n\
                  \x20   //     .linker_script({:?})",
                 join_rel(&k.dir, "<name>.ld")
             );
@@ -822,8 +893,8 @@ fn render_kernel(o: &mut String, plan: &Plan, t: &Target, k: &Kernel) {
         LinkerScript::Ambiguous(paths) => {
             let _ = writeln!(
                 o,
-                "    // TODO: {} holds several linker scripts. Add the kernel's to the\n\
-                 \x20   // kernel package, one of:",
+                "    // TODO: {} holds several linker scripts. Add the binary's to the\n\
+                 \x20   // binary package, one of:",
                 if k.dir.is_empty() { "." } else { &k.dir }
             );
             for p in paths {
@@ -855,36 +926,48 @@ fn render_kernel(o: &mut String, plan: &Plan, t: &Target, k: &Kernel) {
     };
     let package = format!("Package::new({:?})", k.package);
     if settings.is_empty() {
-        let _ = writeln!(o, "    let kernel = q.add({package}){bin};\n");
+        let _ = writeln!(o, "    let {binding} = q.add({package}){bin};\n");
     } else {
         let _ = writeln!(
             o,
-            "    let kernel = q.add(\n        {package}\n            {},\n    ){bin};\n",
+            "    let {binding} = q.add(\n        {package}\n            {},\n    ){bin};\n",
             settings.join("\n            ")
         );
     }
 }
 
-/// Render a plan that builds for the host: every member is a host
-/// package, with its unit tests, `tests/` and doctests under
-/// `quon test`.
-fn render_host(plan: &Plan) -> String {
+/// Ordinary builds leave their runner unspecified. Targetless firmware
+/// declarations remain comments while identifiable host packages build.
+fn render_build(plan: &Plan) -> String {
     let mut o = String::new();
     let run_line = match &plan.kernel {
-        Ok(k) => format!("//     quon run       build and run {}\n", k.bin),
-        Err(_) => String::new(),
+        Ok(k) if plan.target.is_none() => {
+            format!("//     quon run       build and run {}\n", k.bin)
+        }
+        _ => String::new(),
+    };
+    let target_note = if plan.target.is_some() {
+        "// Set a runner on the runnable package to use `quon run`."
+    } else {
+        "// Packages below build for the host. Choose other targets with --target."
+    };
+    let test_line = if (plan.target.is_none() && !plan.libraries.is_empty())
+        || !plan.host_packages.is_empty()
+    {
+        "//     quon test      run the host unit tests, integration tests and doctests\n"
+    } else {
+        ""
     };
     let _ = write!(
         o,
         "// Quon build for {name}, written by `quon init`.\n\
          //\n\
-         //     quon build     build every crate\n\
-         //     quon build -r  build every crate with the release profile\n\
+         //     quon build     build declared packages\n\
+         //     quon build -r  build declared packages with the release profile\n\
          {run_line}\
-         //     quon test      run the unit tests, the tests in tests/ and the doctests\n\
+         {test_line}\
          //\n\
-         // No target was found, so this builds for the host. To build for another\n\
-         // target, run `quon init --force --target <triple>`.\n\
+         {target_note}\n\
          \n\
          use quon_config::prelude::*;\n\n",
         name = plan.name
@@ -912,6 +995,10 @@ fn render_host(plan: &Plan) -> String {
     o.push_str("pub fn config(q: &mut Quon) -> Result<()> {\n");
     let _ = writeln!(o, "    q.project({:?}, {:?});", plan.name, plan.version);
     o.push_str("    q.cargo_workspace(\".\");\n\n");
+    if let Some(target) = &plan.target {
+        let _ = writeln!(o, "    q.default_target(&{});\n", target.declare());
+    }
+    render_target_hints(&mut o, plan);
 
     match (&plan.kernel, run) {
         (_, Some(k)) => {
@@ -920,13 +1007,22 @@ fn render_host(plan: &Plan) -> String {
             } else {
                 format!(".bin({:?})", k.bin)
             };
-            let _ = writeln!(
-                o,
-                "    let app = q.add(Package::new({:?})){bin};\n    q.run(&app);",
-                k.package
-            );
+            if let Some(target) = &plan.target {
+                render_program(&mut o, plan, target, k, "app");
+                comment(
+                    &mut o,
+                    "TODO: choose a runner for this target and pass it to q.run(&app).",
+                );
+                o.push_str("    q.run(&app);\n");
+            } else {
+                let _ = writeln!(
+                    o,
+                    "    let app = q.add(Package::new({:?})){bin};\n    q.run(&app);",
+                    k.package
+                );
+            }
         }
-        (Err(why @ NoKernel::SeveralBins(_)), None) => {
+        (Err(why @ (NoKernel::SeveralBins(_) | NoKernel::SeveralTargets { .. })), None) => {
             comment(
                 &mut o,
                 &format!(
@@ -935,6 +1031,12 @@ fn render_host(plan: &Plan) -> String {
                     capitalize(&describe_no_kernel(why))
                 ),
             );
+            if matches!(why, NoKernel::SeveralTargets { .. }) {
+                comment(
+                    &mut o,
+                    "TODO: select a binary with q.add(Package::new(\"<package>\")).bin(\"<binary>\").",
+                );
+            }
             o.push_str(
                 "    //     let app = q.add(Package::new(\"<package>\"));\n\
                  \x20   //     q.run(&app);\n\
@@ -951,18 +1053,88 @@ fn render_host(plan: &Plan) -> String {
         );
     }
 
-    let mut tests = String::from("    q.host_tests()");
-    if let Some(k) = run {
-        let _ = write!(tests, ".package({:?})", k.package);
+    if plan.target.is_none() {
+        let mut tests = String::from("    q.host_tests()");
+        if let Some(k) = run {
+            let _ = write!(tests, ".package({:?})", k.package);
+        }
+        if !packages.is_empty() {
+            tests.push_str(".packages(PACKAGES)");
+        }
+        if run.is_some() || !packages.is_empty() {
+            let _ = writeln!(o, "{tests};\n");
+        }
     }
-    if !packages.is_empty() {
-        tests.push_str(".packages(PACKAGES)");
-    }
-    if run.is_some() || !packages.is_empty() {
-        let _ = writeln!(o, "{tests};\n");
-    }
+    render_host_packages(&mut o, plan);
     o.push_str("    Ok(())\n}\n");
     o
+}
+
+/// Keep target availability separate from package and runner assignments.
+fn render_target_hints(o: &mut String, plan: &Plan) {
+    if !plan.installed_targets.is_empty() {
+        comment(
+            o,
+            &format!(
+                "rust-toolchain.toml installs {}. Installed targets do not select a package's build target.",
+                names(plan.installed_targets.iter().map(|t| t.name.as_str()))
+            ),
+        );
+    }
+    if !plan.other_targets.is_empty() {
+        comment(
+            o,
+            &format!(
+                "TODO: {} names {}. Select a build target with --target, or assign targets to individual packages in quon.rs.",
+                plan.target_source,
+                names(plan.other_targets.iter().map(|t| t.name.as_str()))
+            ),
+        );
+        for target in &plan.other_targets {
+            let _ = writeln!(o, "    // let {} = {};", target.var(), target.declare());
+        }
+    }
+    if !plan.unassigned.is_empty() {
+        comment(
+            o,
+            "TODO: choose compilation targets for these packages. Rerun init with --target <triple>, or uncomment their declarations with the appropriate targets:",
+        );
+        for name in &plan.unassigned {
+            let _ = writeln!(
+                o,
+                "    // q.add(Package::new({name:?}).target(&Target::builtin(\"<target>\")));"
+            );
+        }
+    }
+    if plan.requested_bootloader != Bootloader::None && plan.boot.is_none() {
+        let loader = if plan.requested_bootloader == Bootloader::Limine {
+            "limine"
+        } else {
+            "uefi"
+        };
+        comment(
+            o,
+            &format!(
+                "TODO: choose the boot target, then rerun quon init --force --target <triple> --bootloader {loader} to generate the boot setup."
+            ),
+        );
+    }
+}
+
+fn render_host_packages(o: &mut String, plan: &Plan) {
+    if plan.host_packages.is_empty() {
+        return;
+    }
+    let packages = plan
+        .host_packages
+        .iter()
+        .map(|n| format!("{n:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        o,
+        "    for name in [{packages}] {{\n        q.add(Package::new(name).target(&Target::host()));\n    }}\n    q.host_tests().packages([{packages}]);\n"
+    );
 }
 
 fn render_esp(o: &mut String, boot: &Boot) {
@@ -1074,23 +1246,6 @@ fn render_qemu(o: &mut String, arch: &str) {
     );
 }
 
-fn render_qemu_commented(o: &mut String, arch: &str) {
-    let (program, machine) = qemu_for(arch).unwrap_or(("qemu-system-<arch>", "<machine>"));
-    let _ = writeln!(
-        o,
-        "    // TODO: to boot the kernel with `quon run`, uncomment this block and add\n\
-         \x20   // `.runner(&qemu)` to `q.run(&kernel)`, or run `quon init --force\n\
-         \x20   // --bootloader limine` (or `uefi`) to boot through UEFI.\n\
-         \x20   // let qemu = q.add(\n\
-         \x20   //     Qemu::new({program:?})\n\
-         \x20   //         .machine({machine:?})\n\
-         \x20   //         .memory_mb(256)\n\
-         \x20   //         .cores(1)\n\
-         \x20   //         .serial(Serial::Stdio),\n\
-         \x20   // );"
-    );
-}
-
 /// Write `text` as `//` comment lines indented by four spaces, wrapped
 /// at 80 columns.
 fn comment(o: &mut String, text: &str) {
@@ -1122,6 +1277,21 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn infer(root: &Path, options: &Options) -> Result<Plan> {
+        // Fixture toolchain files describe inference inputs, not requests to
+        // install targets. Keep nested Cargo on the toolchain running tests.
+        static TOOLCHAIN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            quon_core::RustcInfo::probe()
+                .expect("probe the test toolchain")
+                .sysroot
+                .to_string_lossy()
+                .into_owned()
+        });
+        temp_env::with_var("RUSTUP_TOOLCHAIN", Some(TOOLCHAIN.as_str()), || {
+            super::infer(root, options)
+        })
+    }
+
     /// Write `files` (path, contents) under a fresh tempdir.
     fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1144,6 +1314,10 @@ mod tests {
     fn kernel_workspace(extra: &[(&str, &str)]) -> tempfile::TempDir {
         let mut files = vec![
             ("Cargo.toml", ROOT),
+            (
+                ".cargo/config.toml",
+                "[build]\ntarget='x86_64-unknown-none'\n",
+            ),
             ("crates/kernel/Cargo.toml", KERNEL),
             ("crates/kernel/src/main.rs", "fn main() {}\n"),
             ("crates/kernel/kernel.ld", "ENTRY(_start)\n"),
@@ -1167,7 +1341,7 @@ mod tests {
         let plan = infer(ws.path(), &opts()).unwrap();
         assert_eq!(plan.version, "0.3.0");
         assert_eq!(plan.target, Some(Target::parse("x86_64-unknown-none")));
-        assert_eq!(plan.target_source, "rust-toolchain.toml");
+        assert_eq!(plan.target_source, ".cargo/config.toml");
         let k = plan.kernel.as_ref().unwrap();
         assert_eq!((k.package.as_str(), k.bin.as_str()), ("kernel", "kernel"));
         assert_eq!(
@@ -1221,22 +1395,25 @@ mod tests {
     }
 
     #[test]
-    fn inferred_targets_put_a_uefi_target_first_only_for_a_uefi_kernel() {
-        let toolchain =
-            "[toolchain]\ntargets = [\"x86_64-unknown-uefi\", \"x86_64-unknown-none\"]\n";
-        let ws = kernel_workspace(&[("rust-toolchain.toml", toolchain)]);
+    fn a_cargo_target_array_requires_a_selection() {
+        let ws = kernel_workspace(&[(
+            ".cargo/config.toml",
+            "[build]\ntarget=['x86_64-unknown-uefi', 'x86_64-unknown-none']\n",
+        )]);
         let plan = infer(ws.path(), &opts()).unwrap();
-        assert_eq!(plan.target.as_ref().unwrap().name, "x86_64-unknown-none");
-        assert_eq!(plan.other_targets, [Target::parse("x86_64-unknown-uefi")]);
-
+        assert_eq!(plan.target, None);
+        assert_eq!(plan.other_targets.len(), 2);
+        assert!(plan.libraries.is_empty());
+        let text = render(&plan);
+        assert!(text.contains("TODO:"), "{text}");
+        assert!(!text.contains("    q.default_target("), "{text}");
         let o = Options {
+            targets: vec!["x86_64-unknown-uefi".into()],
             bootloader: Some(Bootloader::Uefi),
             ..opts()
         };
         let plan = infer(ws.path(), &o).unwrap();
-        assert_eq!(plan.target.as_ref().unwrap().name, "x86_64-unknown-uefi");
-        let boot = plan.boot.as_ref().unwrap();
-        assert_eq!(boot.efi_file, "BOOTX64.EFI");
+        assert_eq!(plan.boot.as_ref().unwrap().efi_file, "BOOTX64.EFI");
         assert!(
             render(&plan)
                 .contains("q.add(Esp::new(\"default\").add(&kernel, \"EFI/BOOT/BOOTX64.EFI\"));")
@@ -1245,12 +1422,13 @@ mod tests {
 
     #[test]
     fn no_target_anywhere_leaves_a_todo() {
-        let ws = kernel_workspace(&[]);
+        let ws = kernel_workspace(&[(".cargo/config.toml", "")]);
         let plan = infer(ws.path(), &opts()).unwrap();
-        assert_eq!(plan.target_source, "");
+        assert_eq!(plan.target, None);
+        assert_eq!(plan.unassigned, ["kernel"]);
         let text = render(&plan);
-        assert!(text.contains("// TODO: no target found"), "{text}");
-        assert!(text.contains("q.default_target(&Target::builtin(\"x86_64-unknown-none\"));"));
+        assert!(text.contains("TODO: choose compilation targets"), "{text}");
+        assert!(!text.contains("x86_64-unknown-none"), "{text}");
     }
 
     #[test]
@@ -1308,6 +1486,10 @@ mod tests {
             ("Cargo.toml", ROOT),
             ("crates/kernel/Cargo.toml", KERNEL),
             ("crates/kernel/src/main.rs", "#![no_main]\n"),
+            (
+                ".cargo/config.toml",
+                "[build]\ntarget='x86_64-unknown-none'\n",
+            ),
         ]);
         let plan = infer(ws.path(), &opts()).unwrap();
         assert_eq!(
@@ -1324,7 +1506,7 @@ mod tests {
                 "crates/tool/Cargo.toml",
                 "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
             ),
-            ("crates/tool/src/main.rs", "fn main() {}\n"),
+            ("crates/tool/src/main.rs", "#![no_main]\n"),
         ]);
         let plan = infer(ws.path(), &opts()).unwrap();
         assert_eq!(
@@ -1333,7 +1515,7 @@ mod tests {
         );
         assert_eq!(plan.libraries, ["kernel", "tool", "util"]);
         let text = render(&plan);
-        assert!(text.contains("//     q.run(&kernel);"), "{text}");
+        assert!(text.contains("//     q.run(&app);"), "{text}");
         assert!(!text.contains("\n    let kernel"), "{text}");
         assert!(text.contains("const PACKAGES"));
 
@@ -1443,15 +1625,12 @@ mod tests {
     }
 
     #[test]
-    fn bootloader_none_comments_out_qemu() {
+    fn bootloader_none_leaves_the_runner_unspecified() {
         let ws = kernel_workspace(&[]);
         let text = render(&infer(ws.path(), &opts()).unwrap());
-        assert!(
-            text.contains("    //     Qemu::new(\"qemu-system-x86_64\")"),
-            "{text}"
-        );
-        assert!(!text.contains("    let qemu"), "{text}");
-        assert!(text.contains("    q.run(&kernel);\n"), "{text}");
+        assert!(!text.contains("Qemu::"), "{text}");
+        assert!(text.contains("TODO: choose a runner"), "{text}");
+        assert!(text.contains("    q.run(&app);\n"), "{text}");
         assert!(!text.contains("Esp::new("), "{text}");
     }
 
@@ -1551,13 +1730,141 @@ mod tests {
     }
 
     #[test]
-    fn a_no_main_bin_keeps_the_kernel_layout() {
+    fn a_no_main_bin_without_a_target_stays_unassigned() {
         let ws = workspace(&[
             ("Cargo.toml", APP),
             ("src/main.rs", "#![no_std]\n#![no_main]\n"),
         ]);
         let plan = infer(ws.path(), &opts()).unwrap();
-        assert_eq!(plan.target, Some(Target::parse("x86_64-unknown-none")));
+        assert_eq!(plan.target, None);
+        assert_eq!(plan.unassigned, ["app"]);
+    }
+
+    #[test]
+    fn installed_targets_do_not_select_a_build_target() {
+        let ws = workspace(&[
+            ("Cargo.toml", &APP.replace("app", "xtask")),
+            ("src/main.rs", "fn main() {}\n"),
+            (
+                "rust-toolchain.toml",
+                "[toolchain]\nchannel='nightly'\ntargets=['thumbv7em-none-eabihf']\n",
+            ),
+        ]);
+        let plan = infer(ws.path(), &opts()).unwrap();
+        assert_eq!(plan.target, None, "installed targets are not build intent");
+        let text = render(&plan);
+        assert!(
+            text.contains("let app = q.add(Package::new(\"xtask\"))"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("default_target") && !text.contains("Qemu::"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_firmware_package_without_a_target_is_deferred() {
+        let ws = workspace(&[
+            ("Cargo.toml", APP),
+            ("src/main.rs", "#![no_std]\n#![no_main]\n"),
+            ("memory.x", "MEMORY {}\n"),
+            (
+                "rust-toolchain.toml",
+                "[toolchain]\nchannel='nightly'\ntargets=['thumbv7em-none-eabihf']\n",
+            ),
+        ]);
+        let plan = infer(ws.path(), &opts()).unwrap();
+        assert_eq!(plan.target, None);
+        let text = render(&plan);
+        assert!(text.contains("TODO:"), "{text}");
+        assert!(
+            !text.contains("x86_64") && !text.contains("Qemu::"),
+            "{text}"
+        );
+        assert!(!text.contains("    let app = q.add("), "{text}");
+        assert!(!text.contains("q.host_tests().package(\"app\")"), "{text}");
+    }
+
+    #[test]
+    fn a_selected_firmware_target_keeps_host_tools_on_the_host() {
+        let ws = kernel_workspace(&[
+            (
+                ".cargo/config.toml",
+                "[build]\ntarget='thumbv7em-none-eabihf'\n",
+            ),
+            ("crates/xtask/Cargo.toml", &APP.replace("app", "xtask")),
+            ("crates/xtask/src/main.rs", "fn main() {}\n"),
+        ]);
+        let plan = infer(ws.path(), &opts()).unwrap();
+        assert_eq!(plan.kernel.as_ref().unwrap().package, "kernel");
+        let text = render(&plan);
+        assert!(text.contains(".target(&Target::host())"), "{text}");
+        assert!(text.contains("\"xtask\""), "{text}");
+        assert!(!text.contains("Qemu::"), "{text}");
+    }
+
+    #[test]
+    fn metadata_discovery_does_not_resolve_registry_dependencies() {
+        let ws = workspace(&[
+            (
+                "Cargo.toml",
+                &format!("{APP}\n[dependencies]\nquon-init-nonexistent-package='999.0.0'\n"),
+            ),
+            ("src/main.rs", "fn main() {}\n"),
+        ]);
+        let plan = infer(ws.path(), &opts()).unwrap();
+        assert_eq!(plan.kernel.as_ref().unwrap().package, "app");
+        assert!(!ws.path().join("Cargo.lock").exists());
+    }
+
+    #[test]
+    fn multiple_binaries_use_default_run_or_leave_a_todo() {
+        let ws = workspace(&[
+            ("Cargo.toml", APP),
+            ("src/bin/a.rs", "fn main() {}\n"),
+            ("src/bin/b.rs", "fn main() {}\n"),
+        ]);
+        let plan = infer(ws.path(), &opts()).unwrap();
+        assert!(matches!(plan.kernel, Err(NoKernel::SeveralTargets { .. })));
+        assert!(render(&plan).contains(".bin(\"<binary>\")"));
+        fs::write(
+            ws.path().join("Cargo.toml"),
+            format!("{APP}default-run='b'\n"),
+        )
+        .unwrap();
+        let plan = infer(ws.path(), &opts()).unwrap();
+        assert_eq!(plan.kernel.as_ref().unwrap().bin, "b");
+        assert!(render(&plan).contains(".bin(\"b\")"));
+    }
+
+    #[test]
+    fn a_boot_request_without_a_target_leaves_the_boot_setup_pending() {
+        let ws = kernel_workspace(&[(".cargo/config.toml", "")]);
+        let plan = infer(
+            ws.path(),
+            &Options {
+                bootloader: Some(Bootloader::Limine),
+                ..opts()
+            },
+        )
+        .unwrap();
+        let text = render(&plan);
+        assert_eq!(plan.target, None);
+        assert!(text.contains("TODO: choose the boot target"), "{text}");
+        assert!(
+            !text.contains("Esp::") && !text.contains("Qemu::"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_workspace_member_directory_is_not_a_generation_root() {
+        let ws = kernel_workspace(&[]);
+        let err = infer(&ws.path().join("crates/kernel"), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("run quon init at the workspace root"), "{err}");
     }
 
     #[test]

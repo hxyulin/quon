@@ -30,6 +30,8 @@ anstyle = "1"
 # cannot be erased in place.
 terminal_size = "0.4"
 anyhow = "1"
+# Discover init workspace members without resolving their dependency graph.
+cargo_metadata = "0.23"
 # Used only by `quon internal dump-dsl` to emit a stable JSON wrapper
 # around the DSL signature list. Already in the workspace dep tree via
 # `quon-core`, so this is a zero-cost addition.
@@ -39,6 +41,8 @@ toml = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+# Scope the installed toolchain override in init metadata fixtures.
+temp-env = "0.3"
 
 # The library test raises SIGINT in a child to check that `quon::run`
 # leaves the signal's default action in place.

@@ -19,11 +19,11 @@ the host unit tests and boots the kernel in QEMU twice. Played at 2x.</sub>
 
 ![quon init, quon run and quon test in a new Cargo project](docs/src/images/cargo-project.svg)
 
-`quon init` reads the manifests and writes a `quon.rs`. A project
-with no target builds for the host, so `quon run` and `quon test`
-work straight away. A kernel workspace gets its target, linker script
-and QEMU setup from `.cargo/config.toml`, `rust-toolchain.toml` and
-`limine.conf`.
+`quon init` reads Cargo metadata and writes a `quon.rs`. Host packages
+can build and run immediately. Firmware packages need an explicit target
+or Cargo `build.target`; installed toolchain targets stay as hints.
+Bootloader flags request the QEMU setup, with linker and boot paths read
+from the project files. Unknown assignments become TODOs.
 
 `Cargo.toml` stays the source of truth. Quon reads dependencies,
 features, editions, lints and build scripts from the manifests on every
@@ -78,7 +78,7 @@ cargo install --git https://github.com/hxyulin/quon.git quon
 
 ```sh
 cd my-project            # the directory with the root Cargo.toml
-quon init               # a host build, or a kernel build if a target is set
+quon init               # host packages, with target TODOs for firmware
 quon init --target x86_64-unknown-none --bootloader limine --limine 11.4.1
 ```
 

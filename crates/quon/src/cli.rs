@@ -210,13 +210,14 @@ pub struct FmtArgs {
 pub struct InitArgs {
     /// Target triple or `.json` target spec; repeatable. The first one
     /// builds the workspace. Default: `build.target` in
-    /// `.cargo/config.toml`, else `targets` in `rust-toolchain.toml`.
+    /// `.cargo/config.toml` when it names one target. Installed toolchain
+    /// targets do not select the build target.
     // The id matches the global `--target`, so clap does not add that
     // flag to `init` a second time.
     #[arg(id = "target", short = 't', long = "target", value_name = "TRIPLE")]
     pub targets: Vec<String>,
     /// Workspace package that holds the kernel. Default: the only
-    /// package with a bin target.
+    /// package with a bare-metal bin, else the only package with any bin.
     #[arg(long, value_name = "PACKAGE")]
     pub kernel: Option<String>,
     /// How QEMU boots the kernel. Default: `limine` with `--limine`,

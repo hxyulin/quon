@@ -37,7 +37,7 @@ setting it cannot find. See [Generating quon.rs](../getting-started/init.md).
 
 ```sh
 quon init
-quon init --bootloader limine --limine 11.4.1
+quon init --target x86_64-unknown-none --bootloader limine --limine 11.4.1
 ```
 
 ### `quon build [ENTRY]`
