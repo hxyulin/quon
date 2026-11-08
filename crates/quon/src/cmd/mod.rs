@@ -36,6 +36,7 @@ pub mod configure;
 pub mod explain;
 pub mod external;
 pub mod fmt;
+pub mod graph;
 pub mod init;
 pub mod manifest;
 pub mod run;

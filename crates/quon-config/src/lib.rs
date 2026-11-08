@@ -37,6 +37,7 @@
 mod artifact;
 mod error;
 mod files;
+pub mod graph;
 mod krate;
 pub mod opt;
 mod profile;
@@ -48,6 +49,7 @@ mod tests;
 pub use artifact::{Artifact, Source};
 pub use error::{ConfigError, Result};
 pub use files::{BuildStep, Download, Esp, Image, Partition};
+pub use graph::Build;
 pub use krate::{Crate, Dep, Dependency, Edition, Package};
 pub use opt::{Cond, OptRef, Preset, PresetRef};
 pub use profile::{IntoOptLevel, Lto, Profile, ProfileRef};

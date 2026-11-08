@@ -195,6 +195,7 @@ impl CargoWorkspace {
         match ask(&ScriptRequest::Members { dir: dir.clone() }) {
             Ok(ScriptReply::Members(members)) => members,
             Ok(ScriptReply::Error(reason)) | Err(reason) => fail(&mut self.errors, &reason),
+            Ok(_) => fail(&mut self.errors, "unexpected workspace members reply"),
         }
     }
 

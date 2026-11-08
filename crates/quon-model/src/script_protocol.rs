@@ -14,21 +14,43 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+/// Invocation settings available while constructing an explicit graph.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildContext {
+    pub root: PathBuf,
+    pub profile: String,
+}
 
 /// Marks a stdout line of the script binary as a [`ScriptRequest`].
 pub const REQUEST_PREFIX: &str = "quon-request ";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptRequest {
+    IntegrationTargets {
+        dir: String,
+        package: String,
+    },
+    BuildContext,
+    ConfigSource {
+        model: Box<crate::RawBuildModel>,
+        profile: String,
+    },
     /// The members of the Cargo workspace in `dir`, relative to the
     /// project root.
-    Members { dir: String },
+    Members {
+        dir: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptReply {
+    IntegrationTargets(Vec<String>),
+    BuildContext(BuildContext),
+    ConfigSource(String),
     Members(Vec<WorkspaceMember>),
     Error(String),
 }

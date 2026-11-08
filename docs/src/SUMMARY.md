@@ -12,6 +12,7 @@
 # Configuration guide
 
 - [The quon.rs build script](./configuration/quon-rs.md)
+- [Explicit build graphs](./configuration/build-graph.md)
 - [Projects, targets and profiles](./configuration/projects-targets-profiles.md)
 - [Packages and crates](./configuration/packages-and-crates.md)
 - [Config options and Kconfig](./configuration/config-options.md)

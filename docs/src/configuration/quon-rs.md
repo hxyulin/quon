@@ -2,6 +2,10 @@
 
 The single configuration file for every Quon project.
 
+The explicit [`build(&mut Build)` API](./build-graph.md) constructs actions
+and named steps directly. This page describes the supported
+`config(&mut Quon)` API.
+
 A `quon.rs` is a regular Rust source file that imports the
 [`quon-config`] crate and defines one function:
 

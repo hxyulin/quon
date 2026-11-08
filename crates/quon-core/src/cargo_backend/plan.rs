@@ -502,7 +502,7 @@ fn direct_reason(
     Ok(None)
 }
 
-fn runner_tests(pkg: &Package) -> Result<BTreeSet<String>> {
+pub(crate) fn runner_tests(pkg: &Package) -> Result<BTreeSet<String>> {
     if !pkg.targets.iter().any(|t| t.is_test()) {
         return Ok(BTreeSet::new());
     }

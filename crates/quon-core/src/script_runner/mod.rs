@@ -66,6 +66,22 @@ use crate::manifest::lower::LoadedWorkspace;
 use quon_model::{BuildModel, RawBuildModel};
 use std::path::Path;
 
+/// Inputs supplied to graph construction, separate from script compilation.
+#[derive(Debug, Clone)]
+pub struct Evaluation {
+    pub profile: String,
+    pub overrides: std::collections::BTreeMap<String, quon_model::ConfigValue>,
+}
+
+impl Default for Evaluation {
+    fn default() -> Self {
+        Self {
+            profile: "dev".into(),
+            overrides: Default::default(),
+        }
+    }
+}
+
 pub mod cache;
 mod file_hashes;
 pub mod rlib;
@@ -128,6 +144,16 @@ pub fn compile_and_run_raw(
     build_dir: &Path,
     rustc_info: &RustcInfo,
 ) -> Result<RawBuildModel> {
+    compile_and_run_with(project_root, build_dir, rustc_info, &Evaluation::default())
+}
+
+/// Evaluate a script with invocation settings. The compiled binary is shared across settings.
+pub fn compile_and_run_with(
+    project_root: &Path,
+    build_dir: &Path,
+    rustc_info: &RustcInfo,
+    evaluation: &Evaluation,
+) -> Result<RawBuildModel> {
     let script_path = project_root.join("quon.rs");
     if !script_path.is_file() {
         return Err(Error::Config(format!(
@@ -144,7 +170,7 @@ pub fn compile_and_run_raw(
     // A failed save only means the next run rehashes; it must not fail
     // a build that has everything it needs.
     let _ = hashes.save();
-    let stdout = run_script_binary(&bin, project_root)?;
+    let stdout = run_script_binary(&bin, project_root, evaluation)?;
 
     serde_json::from_slice(&stdout).map_err(|e| {
         Error::Config(format!(
@@ -165,7 +191,7 @@ pub fn ensure_config_lib(rustc_info: &RustcInfo) -> Result<rlib::ConfigLib> {
 /// stdout: the model. Stderr is captured too, but only surfaced if the
 /// process exits non-zero. A successful run discards stderr (the
 /// script shouldn't be writing there in normal operation).
-fn run_script_binary(bin: &Path, project_root: &Path) -> Result<Vec<u8>> {
+fn run_script_binary(bin: &Path, project_root: &Path, evaluation: &Evaluation) -> Result<Vec<u8>> {
     use quon_model::script_protocol::REQUEST_PREFIX;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Stdio};
@@ -178,6 +204,7 @@ fn run_script_binary(bin: &Path, project_root: &Path) -> Result<Vec<u8>> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .current_dir(project_root)
         .spawn()
         .map_err(io_error)?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -201,7 +228,7 @@ fn run_script_binary(bin: &Path, project_root: &Path) -> Result<Vec<u8>> {
         }
         match line.strip_prefix(REQUEST_PREFIX.as_bytes()) {
             Some(request) => {
-                let mut reply = serde_json::to_vec(&answer(request, project_root))
+                let mut reply = serde_json::to_vec(&answer_with(request, project_root, evaluation))
                     .expect("a reply always serializes");
                 reply.push(b'\n');
                 // A script that exits without reading its answer closes
@@ -226,9 +253,75 @@ fn run_script_binary(bin: &Path, project_root: &Path) -> Result<Vec<u8>> {
 /// The reply to one question from `quon.rs`. Every failure becomes an
 /// error reply, which the script records and reports with its other
 /// config errors.
+#[cfg(test)]
 fn answer(request: &[u8], project_root: &Path) -> quon_model::script_protocol::ScriptReply {
+    answer_with(request, project_root, &Evaluation::default())
+}
+
+fn answer_with(
+    request: &[u8],
+    project_root: &Path,
+    evaluation: &Evaluation,
+) -> quon_model::script_protocol::ScriptReply {
     use quon_model::script_protocol::{ScriptReply, ScriptRequest};
     match serde_json::from_slice::<ScriptRequest>(request) {
+        Ok(ScriptRequest::BuildContext) => {
+            ScriptReply::BuildContext(quon_model::script_protocol::BuildContext {
+                root: project_root.to_path_buf(),
+                profile: evaluation.profile.clone(),
+            })
+        }
+        Ok(ScriptRequest::IntegrationTargets { dir, package }) => {
+            let result = cargo_metadata::MetadataCommand::new()
+                .manifest_path(project_root.join(dir).join("Cargo.toml"))
+                .no_deps()
+                .exec();
+            match result {
+                Ok(metadata) => match metadata
+                    .packages
+                    .iter()
+                    .find(|p| p.name.as_str() == package)
+                {
+                    Some(package) => match crate::cargo_backend::runner_tests(package) {
+                        Ok(names) => ScriptReply::IntegrationTargets(names.into_iter().collect()),
+                        Err(e) => ScriptReply::Error(e.to_string()),
+                    },
+                    None => ScriptReply::Error(format!("unknown workspace package '{package}'")),
+                },
+                Err(e) => {
+                    ScriptReply::Error(format!("reading integration targets of '{package}': {e}"))
+                }
+            }
+        }
+        Ok(ScriptRequest::ConfigSource { model, profile }) => {
+            let result = (|| {
+                let build_dir = project_root.join("build");
+                let info = crate::RustcInfo::load_or_probe(&crate::BuildLayout::new(
+                    &build_dir,
+                    "script-options",
+                ))?;
+                let model = finalize(
+                    *model,
+                    project_root,
+                    &build_dir,
+                    &info,
+                    &RunSelection::All,
+                    &mut LoadedWorkspace::default(),
+                )?;
+                let resolved = crate::config::resolve(
+                    &model,
+                    &profile,
+                    None,
+                    project_root,
+                    Some(&evaluation.overrides),
+                )?;
+                crate::generated::config_crate::render_constants(&resolved)
+            })();
+            match result {
+                Ok(source) => ScriptReply::ConfigSource(source),
+                Err(e) => ScriptReply::Error(e.to_string()),
+            }
+        }
         Ok(ScriptRequest::Members { dir }) => {
             match crate::manifest::script_members(&project_root.join(&dir)) {
                 Ok(members) => ScriptReply::Members(members),
@@ -266,7 +359,7 @@ fn answer(request: &[u8], project_root: &Path) -> quon_model::script_protocol::S
 ///
 /// A `.kconfig` option or preset with the name of one `quon.rs`
 /// declared is an error, as a repeat within `quon.rs` is.
-fn finalize(
+pub(crate) fn finalize(
     mut raw: RawBuildModel,
     project_root: &Path,
     build_dir: &Path,

@@ -8,6 +8,7 @@ pub mod build_model;
 pub mod cargo_build;
 pub mod config_frontend;
 pub mod diagnostic;
+pub mod graph;
 pub mod handle;
 pub mod intern;
 pub mod kconfig;

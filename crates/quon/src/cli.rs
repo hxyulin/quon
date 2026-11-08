@@ -388,6 +388,8 @@ pub struct VendorArgs {
 /// `quon explain` subcommands.
 #[derive(Subcommand, Debug)]
 pub enum ExplainCommand {
+    /// Print the selected explicit graph, without executing its actions.
+    Plan { step: Option<String> },
     /// List the crates that building every run entry compiles more
     /// than once for one target, which entries use each copy, and the
     /// feature difference that makes it.

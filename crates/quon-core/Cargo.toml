@@ -41,6 +41,7 @@ walkdir = "2"
 cargo-platform = "0.3.0"
 semver = "1"
 glob = "0.3"
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 
 # Signal handling for `quon run`: catches SIGINT/SIGTERM so the
 # spawned runner child can be killed cleanly instead of wedging. Used

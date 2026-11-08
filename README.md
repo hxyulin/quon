@@ -130,6 +130,9 @@ See [the quon.rs guide](docs/src/configuration/quon-rs.md) for the
 full API, including how to
 [split config across files](docs/src/configuration/quon-rs.md#splitting-config-across-files).
 
+For explicit action dependencies and named command steps, use the
+[`build(&mut Build)` API](docs/src/configuration/build-graph.md).
+
 ## Features
 
 - **Cargo and direct compilation**: Cargo owns compatible dependency closures.

@@ -463,6 +463,11 @@ pub fn launch(invocation: Invocation) -> Result<ExitStatus> {
     spawn_and_wait(invocation)
 }
 
+/// Launch in a project directory without changing the caller's working directory.
+pub fn launch_in(invocation: Invocation, directory: &Path) -> Result<ExitStatus> {
+    spawn_in(invocation, Some(directory))
+}
+
 /// Minimal POSIX-shell quoting suitable for human consumption. We
 /// wrap anything with whitespace or shell metacharacters in single
 /// quotes; everything else is printed verbatim.
@@ -510,13 +515,25 @@ fn shell_quote(s: &str) -> String {
 /// the runner is Unix-centric today. Wiring it up can come later if
 /// someone needs it.
 fn spawn_and_wait(invocation: Invocation) -> Result<ExitStatus> {
+    spawn_in(invocation, None)
+}
+
+fn spawn_in(invocation: Invocation, directory: Option<&Path>) -> Result<ExitStatus> {
     let mut cmd = Command::new(&invocation.binary);
+    if let Some(directory) = directory {
+        cmd.current_dir(directory);
+    }
     cmd.args(&invocation.args);
     cmd.envs(&invocation.env);
     cmd.stdin(Stdio::inherit());
     cmd.stdout(Stdio::inherit());
     cmd.stderr(Stdio::inherit());
 
+    launch_command(invocation, cmd)
+}
+
+/// Execute an already assembled command, preserving its native environment and cwd.
+pub(crate) fn launch_command(invocation: Invocation, mut cmd: Command) -> Result<ExitStatus> {
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Error::RunnerProgramNotFound {

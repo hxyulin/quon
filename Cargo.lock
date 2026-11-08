@@ -744,6 +744,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "signal-hook",
+ "syn 2.0.117",
  "temp-env",
  "tempfile",
  "thiserror",

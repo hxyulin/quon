@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added (explicit build graphs)
+
+- `quon.rs` can define `build(&mut Build)` and connect tracked artifacts,
+  processes, generated files and directories, Rust rules, and runner actions.
+  Named steps select reachable work. The `config(&mut Quon)` API remains
+  supported.
+- `quon explain plan` shows the selected graph. Graph scripts support
+  build, run, test, check, Clippy, formatting, cleaning and editor configuration.
+  `Project::steps` and `output_path` expose named outputs without executing
+  project actions.
+
 ### Added (Cargo compilation and configuration)
 
 - Compatible package and host-test domains compile through Cargo. Quon

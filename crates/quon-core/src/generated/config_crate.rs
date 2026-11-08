@@ -138,7 +138,7 @@ pub(crate) fn render_source(resolved: &ResolvedConfig) -> Result<String> {
     Ok(format!("{HEADER}{}", render_constants(resolved)?))
 }
 
-fn render_constants(resolved: &ResolvedConfig) -> Result<String> {
+pub(crate) fn render_constants(resolved: &ResolvedConfig) -> Result<String> {
     // Check for identifier collisions before generating any output. Using a
     // BTreeMap means we detect the *first* collision deterministically.
     let mut seen: BTreeMap<String, String> = BTreeMap::new();

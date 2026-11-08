@@ -28,7 +28,7 @@ mod cmd;
 mod output;
 mod project;
 
-pub use project::{Entry, Error, Project};
+pub use project::{Entry, Error, Project, Step};
 
 use anyhow::Result;
 use clap::Parser;
@@ -122,6 +122,16 @@ fn run_cli(cli: cli::Cli, cwd: &Path, shell: &mut Shell) -> Result<()> {
     // `manifest` reads a Cargo workspace directly; it needs no quon.rs.
     if let cli::Command::Manifest(sub) = &cli.command {
         return cmd::manifest::run(sub, cli.target.as_deref(), cwd);
+    }
+
+    if cmd::graph::is_graph(cwd)? {
+        return cmd::graph::run(&cli, cwd, shell);
+    }
+    if matches!(
+        &cli.command,
+        cli::Command::Explain(cli::ExplainCommand::Plan { .. })
+    ) {
+        anyhow::bail!("explain plan requires a quon.rs with pub fn build(&mut Build)");
     }
 
     // `clean` and `fmt` take the lighter layout-only context (no

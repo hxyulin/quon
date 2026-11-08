@@ -20,6 +20,7 @@ pub mod error;
 mod files;
 pub mod fmt;
 pub mod generated;
+pub mod graph;
 pub mod home;
 pub mod image;
 pub mod kconfig;

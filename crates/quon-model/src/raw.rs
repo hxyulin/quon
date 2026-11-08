@@ -26,6 +26,9 @@ use std::path::PathBuf;
 /// (Phase G of Stage 4 retired the sidecars).
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct RawBuildModel {
+    /// Explicit build graph. The legacy fields stay available during migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<crate::graph::BuildGraph>,
     pub project: Option<ProjectDef>,
     /// Cargo owns these dependency closures; crates describe only their outputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

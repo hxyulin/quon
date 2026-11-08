@@ -49,20 +49,76 @@ pub struct Entry {
     pub meta: BTreeMap<String, String>,
 }
 
+/// A named explicit graph step and the outputs it exposes to tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Step {
+    pub name: String,
+    pub outputs: Vec<String>,
+    pub meta: BTreeMap<String, String>,
+}
+
 /// A project's `quon.rs`, evaluated once. Loading builds nothing.
 #[derive(Debug)]
 pub struct Project {
     root: PathBuf,
     entries: Vec<Entry>,
+    steps: Vec<Step>,
+    graph: Option<quon_core::model::graph::BuildGraph>,
 }
 
 impl Project {
     /// Find `quon.rs` in `dir` or the nearest parent, as `quon` does,
     /// and evaluate it.
     pub fn load(dir: &Path) -> Result<Project, Error> {
+        Self::load_with_profile(dir, "dev")
+    }
+
+    /// Evaluate with a selected profile, without executing project actions.
+    /// Graph output queries then refer to exactly this configuration.
+    pub fn load_with_profile(dir: &Path, profile: &str) -> Result<Project, Error> {
         let dir = std::path::absolute(dir).map_err(err)?;
-        let root = quon_core::find_project_root(&dir).map_err(err)?;
-        let raw = quon_core::load_raw_build_model(&root).map_err(err)?;
+        let mut root = quon_core::find_project_root(&dir).map_err(err)?;
+        if quon_core::script_runner::cache::is_graph_script(&root.join("quon.rs")).map_err(err)? {
+            root = root.canonicalize().map_err(err)?;
+        }
+        let layout = quon_core::BuildLayout::new(root.join("build"), "script-runner");
+        let rustc = quon_core::RustcInfo::load_or_probe(&layout).map_err(err)?;
+        let path = root.join(".quon-config");
+        let file = if path.exists() {
+            quon_core::config::load_override_file(&path).map_err(err)?
+        } else {
+            Default::default()
+        };
+        let overrides = quon_core::config::merge_overrides(
+            file,
+            quon_core::config::load_env_overrides(quon_core::config::DEFAULT_ENV_PREFIX),
+        );
+        let raw = quon_core::script_runner::compile_and_run_with(
+            &root,
+            layout.root(),
+            &rustc,
+            &quon_core::script_runner::Evaluation {
+                profile: profile.into(),
+                overrides,
+            },
+        )
+        .map_err(err)?;
+        let graph = raw.graph;
+        let steps = graph
+            .as_ref()
+            .map(|graph| {
+                graph
+                    .steps
+                    .iter()
+                    .map(|(name, step)| Step {
+                        name: name.clone(),
+                        outputs: step.exports.keys().cloned().collect(),
+                        meta: step.metadata.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let entries = raw
             .runs
             .into_iter()
@@ -74,7 +130,12 @@ impl Project {
                 meta: r.meta,
             })
             .collect();
-        Ok(Project { root, entries })
+        Ok(Project {
+            root,
+            entries,
+            steps,
+            graph,
+        })
     }
 
     /// The directory holding `quon.rs`.
@@ -87,6 +148,27 @@ impl Project {
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// Explicit graph steps, sorted by name. Legacy projects return an empty slice.
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    /// Find an explicit graph step by its command-line name.
+    pub fn step(&self, name: &str) -> Option<&Step> {
+        self.steps.iter().find(|s| s.name == name)
+    }
+
+    /// Predict an exported path without building, running tools or connecting to hardware.
+    /// The returned path may be missing or stale; it is not a freshness assertion.
+    pub fn output_path(&self, step: &Step, output: &str) -> Result<PathBuf, Error> {
+        let graph = self.graph.as_ref().ok_or_else(|| {
+            err(anyhow::anyhow!(
+                "this project does not declare explicit steps"
+            ))
+        })?;
+        quon_core::graph::output_path(&self.root, graph, &step.name, output).map_err(err)
     }
 
     /// The entry named `name`.
